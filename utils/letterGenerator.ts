@@ -382,7 +382,6 @@ export const generateLOI = (company: Company) => {
         table.signature-table td { border: 1px solid black; padding: 5px 8px; vertical-align: top; width: 50%; }
         .sig-space { height: 70px; }
         .sig-line { border-bottom: 1px solid black; margin-top: 5px; width: 100%; }
-        .computer-gen { margin-top: 20px; font-size: 8pt; font-style: italic; color: #666; }
       </style>
     </head>
     <body>
@@ -420,7 +419,6 @@ export const generateLOI = (company: Company) => {
         <tr><td style="vertical-align: top;">Dean<br>Faculty of Technology Management and Technopreneurship</td><td style="vertical-align: top;"><div style="height: 40px;"></div></td></tr>
         <tr><td>Date: ${currentDate}</td><td>Date: <div style="display:inline-block; width: 150px; border-bottom: 1px solid black;"></div></td></tr>
       </table>
-      <div class="computer-gen">This letter is computer generated and does not require a signature / Surat ini adalah cetakan komputer dan tidak memerlukan tandatangan.</div>
     </body>
     </html>
   `;
@@ -491,7 +489,6 @@ export const downloadLOIWord = (company: Company) => {
         </tr>
         <tr><td>Date: ${currentDate}</td><td>Date: _______________</td></tr>
       </table>
-      <p style="margin-top: 10pt; font-size: 8pt; font-style: italic;">Surat ini adalah cetakan komputer dan tidak memerlukan tandatangan.</p>
     </body>
     </html>
   `;
