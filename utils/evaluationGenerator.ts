@@ -37,6 +37,12 @@ const getDigitalSignaturePrintStyles = (): string => `
     position: relative;
     padding: 2px 4px;
     background: #ffffff;
+    border-radius: 4px 4px 0 0;
+    transition: box-shadow 0.25s ease, background-color 0.25s ease;
+  }
+  .sig-canvas-display.sig-just-saved {
+    background-color: #ecfdf5 !important;
+    box-shadow: 0 0 0 2px #10b981;
   }
   .sig-canvas-display img.sig-img {
     max-height: 56px;
@@ -55,6 +61,10 @@ const getDigitalSignaturePrintStyles = (): string => `
     flex-wrap: wrap;
     gap: 5px;
     margin-top: 5px;
+    background: transparent !important;
+    color: inherit !important;
+    padding: 0 !important;
+    margin-bottom: 0 !important;
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   }
   .sig-tool-btn {
@@ -62,10 +72,11 @@ const getDigitalSignaturePrintStyles = (): string => `
     color: #1e3a8a;
     border: 1px solid #bfdbfe;
     border-radius: 4px;
-    padding: 3px 8px;
+    padding: 4px 9px;
     font-size: 10px;
     font-weight: 700;
     cursor: pointer;
+    line-height: 1.2;
   }
   .sig-tool-btn:hover {
     background: #dbeafe;
@@ -83,7 +94,7 @@ const getDigitalSignaturePrintStyles = (): string => `
     position: fixed;
     inset: 0;
     background: rgba(15, 23, 42, 0.65);
-    z-index: 9999;
+    z-index: 99999;
     align-items: center;
     justify-content: center;
     padding: 16px;
@@ -94,55 +105,81 @@ const getDigitalSignaturePrintStyles = (): string => `
   }
   .sig-modal-card {
     background: #ffffff;
-    border-radius: 12px;
+    color: #0f172a;
+    border-radius: 14px;
     width: 100%;
-    max-width: 480px;
-    padding: 18px;
-    box-shadow: 0 20px 45px rgba(0, 0, 0, 0.28);
+    max-width: 500px;
+    padding: 20px;
+    box-shadow: 0 24px 55px rgba(0, 0, 0, 0.32);
+    position: relative;
+    z-index: 100000;
   }
   .sig-modal-title {
-    font-size: 14px;
+    font-size: 15px;
     font-weight: 800;
     color: #1e3a8a;
     margin: 0 0 4px 0;
   }
   .sig-modal-sub {
-    font-size: 11px;
-    color: #64748b;
+    font-size: 11.5px;
+    color: #475569;
     margin: 0 0 12px 0;
   }
   .sig-draw-pad {
     width: 100%;
-    height: 170px;
+    height: 175px;
     border: 2px dashed #94a3b8;
     border-radius: 8px;
     background: #ffffff;
     cursor: crosshair;
     touch-action: none;
     display: block;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  .sig-modal-error {
+    display: none;
+    margin-top: 8px;
+    padding: 7px 10px;
+    border-radius: 6px;
+    background: #fef2f2;
+    border: 1px solid #fecaca;
+    color: #b91c1c;
+    font-size: 11px;
+    font-weight: 600;
   }
   .sig-modal-actions {
     display: flex;
+    flex-wrap: wrap;
     justify-content: space-between;
     align-items: center;
-    margin-top: 12px;
+    margin-top: 14px;
     gap: 8px;
   }
   .sig-modal-btn {
     border: none;
-    border-radius: 6px;
-    padding: 7px 14px;
+    border-radius: 7px;
+    padding: 8px 14px;
     font-size: 12px;
     font-weight: 700;
     cursor: pointer;
+    line-height: 1.2;
+  }
+  .sig-modal-btn:active {
+    transform: scale(0.98);
   }
   @media print {
     .no-print,
     .no-print-bar,
+    .sig-hide-print,
     .sig-tools,
     .sig-empty-hint,
     .sig-modal-backdrop {
       display: none !important;
+    }
+    .sig-canvas-display.sig-just-saved {
+      background-color: #ffffff !important;
+      box-shadow: none !important;
     }
   }
 `;
@@ -154,8 +191,8 @@ const renderSignatureSlotHtml = (
 ): string => {
   const safeSrc = initialDataUrl && initialDataUrl.startsWith('data:image/') ? initialDataUrl : '';
   return `
-    <div class="sig-digital-wrap">
-      <div class="sig-canvas-display">
+    <div id="sig-slot-wrap-${slotId}" class="sig-digital-wrap">
+      <div id="sig-display-${slotId}" class="sig-canvas-display">
         <img
           id="sig-img-${slotId}"
           src="${safeSrc}"
@@ -171,7 +208,7 @@ const renderSignatureSlotHtml = (
           Ruangan Tandatangan Digital (${roleLabel})
         </span>
       </div>
-      <div class="sig-tools no-print">
+      <div class="sig-tools sig-hide-print">
         <button type="button" class="sig-tool-btn" onclick="window.__openSigModal('${slotId}', '${roleLabel.replace(/'/g, "\\'")}')">
           ✍️ Lukis Sign Digital
         </button>
@@ -194,16 +231,23 @@ const renderSignatureSlotHtml = (
 };
 
 const getDigitalSignaturePrintScript = (): string => `
-  <div id="sig-modal-backdrop" class="sig-modal-backdrop no-print">
-    <div class="sig-modal-card">
+  <div id="sig-modal-backdrop" class="sig-modal-backdrop sig-hide-print" style="display:none;">
+    <div id="sig-modal-card" class="sig-modal-card">
       <h4 id="sig-modal-title" class="sig-modal-title">Tandatangan Digital</h4>
-      <p class="sig-modal-sub">Lukis tandatangan anda pada ruangan di bawah menggunakan tetikus, jari atau pen digital.</p>
-      <canvas id="sig-draw-canvas" class="sig-draw-pad" width="460" height="170"></canvas>
+      <p class="sig-modal-sub">Lukis tandatangan anda di kanvas di bawah atau muat naik gambar tandatangan, kemudian tekan <strong>Simpan Tandatangan</strong>.</p>
+      <canvas id="sig-draw-canvas" class="sig-draw-pad" width="460" height="175"></canvas>
+      <div id="sig-modal-error" class="sig-modal-error">
+        Sila lukis tandatangan anda pada kanvas di atas dahulu, atau pilih "Upload Gambar" untuk memuat naik imej tandatangan.
+      </div>
       <div class="sig-modal-actions">
-        <button type="button" class="sig-modal-btn" style="background:#f1f5f9;color:#334155;" onclick="window.__clearSigCanvas()">Padam Kanvas</button>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <button id="sig-btn-clear" type="button" class="sig-modal-btn" style="background:#f1f5f9;color:#334155;border:1px solid #cbd5e1;" onclick="window.__clearSigCanvas()">Padam Kanvas</button>
+          <button id="sig-btn-upload" type="button" class="sig-modal-btn" style="background:#eff6ff;color:#1e3a8a;border:1px solid #bfdbfe;" onclick="window.__triggerModalUpload()">📤 Upload Gambar</button>
+          <input id="sig-modal-file" type="file" accept="image/png,image/jpeg,image/webp" style="display:none;" onchange="window.__handleModalFileUpload(this)" />
+        </div>
         <div style="display:flex;gap:8px;">
-          <button type="button" class="sig-modal-btn" style="background:#e2e8f0;color:#334155;" onclick="window.__closeSigModal()">Batal</button>
-          <button type="button" class="sig-modal-btn" style="background:#1e3a8a;color:#ffffff;" onclick="window.__applySigCanvas()">Simpan Tandatangan</button>
+          <button id="sig-btn-cancel" type="button" class="sig-modal-btn" style="background:#e2e8f0;color:#334155;" onclick="window.__closeSigModal()">Batal</button>
+          <button id="sig-btn-save" type="button" class="sig-modal-btn" style="background:#1e3a8a;color:#ffffff;" onclick="window.__applySigCanvas()">Simpan Tandatangan</button>
         </div>
       </div>
     </div>
@@ -214,9 +258,20 @@ const getDigitalSignaturePrintScript = (): string => `
       var drawing = false;
       var hasDrawn = false;
       var backdrop = document.getElementById('sig-modal-backdrop');
+      var card = document.getElementById('sig-modal-card');
       var titleEl = document.getElementById('sig-modal-title');
+      var errorEl = document.getElementById('sig-modal-error');
       var canvas = document.getElementById('sig-draw-canvas');
+      var modalFileInput = document.getElementById('sig-modal-file');
       var ctx = canvas ? canvas.getContext('2d') : null;
+
+      function hideError() {
+        if (errorEl) errorEl.style.display = 'none';
+      }
+
+      function showError() {
+        if (errorEl) errorEl.style.display = 'block';
+      }
 
       function setupCtx() {
         if (!ctx) return;
@@ -226,51 +281,120 @@ const getDigitalSignaturePrintScript = (): string => `
         ctx.lineJoin = 'round';
       }
 
-      function getCoords(e) {
+      function getCoordsFromClient(clientX, clientY) {
         var rect = canvas.getBoundingClientRect();
-        var scaleX = canvas.width / rect.width;
-        var scaleY = canvas.height / rect.height;
+        var scaleX = rect.width > 0 ? (canvas.width / rect.width) : 1;
+        var scaleY = rect.height > 0 ? (canvas.height / rect.height) : 1;
         return {
-          x: (e.clientX - rect.left) * scaleX,
-          y: (e.clientY - rect.top) * scaleY
+          x: (clientX - rect.left) * scaleX,
+          y: (clientY - rect.top) * scaleY
         };
       }
 
-      if (canvas && ctx) {
-        canvas.addEventListener('pointerdown', function(e) {
-          e.preventDefault();
-          setupCtx();
-          try { canvas.setPointerCapture(e.pointerId); } catch (err) {}
-          var pt = getCoords(e);
-          ctx.beginPath();
-          ctx.moveTo(pt.x, pt.y);
-          ctx.lineTo(pt.x + 0.1, pt.y + 0.1);
-          ctx.stroke();
-          drawing = true;
-          hasDrawn = true;
-        });
-
-        canvas.addEventListener('pointermove', function(e) {
-          if (!drawing) return;
-          e.preventDefault();
-          var pt = getCoords(e);
-          ctx.lineTo(pt.x, pt.y);
-          ctx.stroke();
-        });
-
-        var endDraw = function() { drawing = false; };
-        canvas.addEventListener('pointerup', endDraw);
-        canvas.addEventListener('pointercancel', endDraw);
+      function startStroke(clientX, clientY) {
+        if (!ctx || !canvas) return;
+        setupCtx();
+        var pt = getCoordsFromClient(clientX, clientY);
+        ctx.beginPath();
+        ctx.moveTo(pt.x, pt.y);
+        ctx.lineTo(pt.x + 0.1, pt.y + 0.1);
+        ctx.stroke();
+        drawing = true;
+        hasDrawn = true;
+        hideError();
       }
 
-      function setSlotSignature(slotId, dataUrl) {
+      function moveStroke(clientX, clientY) {
+        if (!drawing || !ctx || !canvas) return;
+        var pt = getCoordsFromClient(clientX, clientY);
+        ctx.lineTo(pt.x, pt.y);
+        ctx.stroke();
+      }
+
+      function endStroke() {
+        drawing = false;
+      }
+
+      if (canvas && ctx) {
+        if (window.PointerEvent) {
+          canvas.addEventListener('pointerdown', function(e) {
+            e.preventDefault();
+            startStroke(e.clientX, e.clientY);
+          });
+          canvas.addEventListener('pointermove', function(e) {
+            if (!drawing) return;
+            e.preventDefault();
+            moveStroke(e.clientX, e.clientY);
+          });
+          window.addEventListener('pointerup', endStroke);
+          window.addEventListener('pointercancel', endStroke);
+        } else {
+          canvas.addEventListener('mousedown', function(e) {
+            e.preventDefault();
+            startStroke(e.clientX, e.clientY);
+          });
+          canvas.addEventListener('mousemove', function(e) {
+            if (!drawing) return;
+            e.preventDefault();
+            moveStroke(e.clientX, e.clientY);
+          });
+          window.addEventListener('mouseup', endStroke);
+
+          canvas.addEventListener('touchstart', function(e) {
+            if (!e.touches || !e.touches[0]) return;
+            e.preventDefault();
+            startStroke(e.touches[0].clientX, e.touches[0].clientY);
+          }, { passive: false });
+          canvas.addEventListener('touchmove', function(e) {
+            if (!drawing || !e.touches || !e.touches[0]) return;
+            e.preventDefault();
+            moveStroke(e.touches[0].clientX, e.touches[0].clientY);
+          }, { passive: false });
+          window.addEventListener('touchend', endStroke);
+        }
+      }
+
+      if (backdrop) {
+        backdrop.addEventListener('click', function(e) {
+          if (e.target === backdrop) {
+            window.__closeSigModal();
+          }
+        });
+      }
+
+      if (card) {
+        card.addEventListener('click', function(e) {
+          e.stopPropagation();
+        });
+      }
+
+      window.addEventListener('keydown', function(e) {
+        if (e.key === 'Escape' && backdrop && backdrop.style.display !== 'none') {
+          window.__closeSigModal();
+        }
+      });
+
+      function setSlotSignature(slotId, dataUrl, highlightAndScroll) {
         var img = document.getElementById('sig-img-' + slotId);
         var empty = document.getElementById('sig-empty-' + slotId);
+        var displayBox = document.getElementById('sig-display-' + slotId);
+        var slotWrap = document.getElementById('sig-slot-wrap-' + slotId);
         if (!img || !empty) return;
         if (dataUrl) {
           img.src = dataUrl;
           img.style.display = 'block';
           empty.style.display = 'none';
+          if (highlightAndScroll && displayBox) {
+            displayBox.classList.add('sig-just-saved');
+            setTimeout(function() {
+              displayBox.classList.remove('sig-just-saved');
+            }, 1800);
+          }
+          if (highlightAndScroll && slotWrap && slotWrap.scrollIntoView) {
+            try {
+              slotWrap.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            } catch (err) {}
+          }
         } else {
           img.removeAttribute('src');
           img.style.display = 'none';
@@ -278,38 +402,8 @@ const getDigitalSignaturePrintScript = (): string => `
         }
       }
 
-      window.__openSigModal = function(slotId, label) {
-        activeSlotId = slotId;
-        hasDrawn = false;
-        if (titleEl) titleEl.textContent = 'Tandatangan Digital — ' + label;
-        if (ctx && canvas) ctx.clearRect(0, 0, canvas.width, canvas.height);
-        if (backdrop) backdrop.classList.add('open');
-      };
-
-      window.__closeSigModal = function() {
-        if (backdrop) backdrop.classList.remove('open');
-        activeSlotId = null;
-      };
-
-      window.__clearSigCanvas = function() {
-        if (ctx && canvas) ctx.clearRect(0, 0, canvas.width, canvas.height);
-        hasDrawn = false;
-      };
-
-      window.__applySigCanvas = function() {
-        if (activeSlotId && canvas && hasDrawn) {
-          setSlotSignature(activeSlotId, canvas.toDataURL('image/png'));
-        }
-        window.__closeSigModal();
-      };
-
-      window.__clearSigSlot = function(slotId) {
-        setSlotSignature(slotId, '');
-      };
-
-      window.__uploadSigSlot = function(slotId, input) {
-        var file = input && input.files && input.files[0];
-        if (!file) return;
+      function processImageFile(file, targetSlotId, closeModalAfter) {
+        if (!file || !targetSlotId) return;
         var reader = new FileReader();
         reader.onload = function() {
           var img = new Image();
@@ -325,13 +419,83 @@ const getDigitalSignaturePrintScript = (): string => `
             if (octx) {
               octx.clearRect(0, 0, w, h);
               octx.drawImage(img, 0, 0, w, h);
-              setSlotSignature(slotId, off.toDataURL('image/png'));
+              var dataUrl = off.toDataURL('image/png');
+              if (closeModalAfter) {
+                window.__closeSigModal();
+              }
+              setSlotSignature(targetSlotId, dataUrl, true);
             }
           };
           img.src = String(reader.result || '');
         };
         reader.readAsDataURL(file);
-        input.value = '';
+      }
+
+      window.__openSigModal = function(slotId, label) {
+        activeSlotId = slotId;
+        drawing = false;
+        hasDrawn = false;
+        hideError();
+        if (titleEl) titleEl.textContent = 'Tandatangan Digital — ' + label;
+        if (ctx && canvas) ctx.clearRect(0, 0, canvas.width, canvas.height);
+        if (backdrop) {
+          backdrop.classList.add('open');
+          backdrop.style.display = 'flex';
+        }
+      };
+
+      window.__closeSigModal = function() {
+        drawing = false;
+        if (backdrop) {
+          backdrop.classList.remove('open');
+          backdrop.style.display = 'none';
+        }
+        activeSlotId = null;
+      };
+
+      window.__clearSigCanvas = function() {
+        if (ctx && canvas) ctx.clearRect(0, 0, canvas.width, canvas.height);
+        hasDrawn = false;
+        hideError();
+      };
+
+      window.__applySigCanvas = function() {
+        if (!canvas) return;
+        if (!hasDrawn) {
+          showError();
+          return;
+        }
+        var targetSlot = activeSlotId;
+        var dataUrl = canvas.toDataURL('image/png');
+        window.__closeSigModal();
+        if (targetSlot) {
+          setSlotSignature(targetSlot, dataUrl, true);
+        }
+      };
+
+      window.__triggerModalUpload = function() {
+        if (modalFileInput) modalFileInput.click();
+      };
+
+      window.__handleModalFileUpload = function(input) {
+        var file = input && input.files && input.files[0];
+        var targetSlot = activeSlotId;
+        if (file && targetSlot) {
+          processImageFile(file, targetSlot, true);
+        }
+        if (input) input.value = '';
+      };
+
+      window.__clearSigSlot = function(slotId) {
+        setSlotSignature(slotId, '', false);
+      };
+
+      window.__uploadSigSlot = function(slotId, input) {
+        var file = input && input.files && input.files[0];
+        if (file) {
+          processImageFile(file, slotId, false);
+        }
+        if (input) input.value = '';
       };
     })();
   </script>

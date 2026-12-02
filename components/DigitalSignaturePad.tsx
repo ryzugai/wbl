@@ -90,12 +90,6 @@ export const DigitalSignaturePad: React.FC<DigitalSignaturePadProps> = ({
     const ctx = initCanvasContext();
     if (!canvas || !ctx) return;
 
-    try {
-      canvas.setPointerCapture(e.pointerId);
-    } catch {
-      // Ignore if pointer capture unavailable
-    }
-
     const pt = getPoint(e);
     ctx.beginPath();
     ctx.moveTo(pt.x, pt.y);
@@ -124,6 +118,20 @@ export const DigitalSignaturePad: React.FC<DigitalSignaturePadProps> = ({
     onChange(dataUrl);
     if (storageKey) {
       saveUserSignature(storageKey, dataUrl);
+    }
+  };
+
+  const handleConfirmDrawnSignature = () => {
+    setIsDrawing(false);
+    const canvas = canvasRef.current;
+    if (canvas && hasStrokes) {
+      const dataUrl = canvas.toDataURL('image/png');
+      onChange(dataUrl);
+      if (storageKey) {
+        saveUserSignature(storageKey, dataUrl);
+      }
+      setIsEditingCanvas(false);
+      toast.success('Tandatangan digital berjaya disimpan pada borang.');
     }
   };
 
@@ -324,6 +332,7 @@ export const DigitalSignaturePad: React.FC<DigitalSignaturePadProps> = ({
                   onPointerDown={handlePointerDown}
                   onPointerMove={handlePointerMove}
                   onPointerUp={finalizeStroke}
+                  onPointerLeave={finalizeStroke}
                   onPointerCancel={finalizeStroke}
                   className="w-full h-32 touch-none cursor-crosshair block"
                 />
@@ -337,17 +346,17 @@ export const DigitalSignaturePad: React.FC<DigitalSignaturePadProps> = ({
 
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[10px] text-slate-500">
-                  {hasStrokes ? 'Tandatangan disimpan secara automatik.' : 'Atau tukar ke tab "Muat Naik Gambar Sign" untuk upload fail PNG/JPG.'}
+                  {hasStrokes ? 'Tekan "Simpan Tandatangan" untuk meletakkan sign pada ruangan borang.' : 'Atau tukar ke tab "Muat Naik Gambar Sign" untuk upload fail PNG/JPG.'}
                 </span>
                 <div className="flex items-center gap-1.5">
                   {hasStrokes && (
                     <button
                       type="button"
-                      onClick={() => setIsEditingCanvas(false)}
-                      className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold flex items-center gap-1"
+                      onClick={handleConfirmDrawnSignature}
+                      className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold flex items-center gap-1 shadow-xs"
                     >
                       <CheckCircle2 size={12} />
-                      <span>Sahkan</span>
+                      <span>Simpan Tandatangan</span>
                     </button>
                   )}
                   <button
