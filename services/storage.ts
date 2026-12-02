@@ -3796,15 +3796,19 @@ export const StorageService = {
 
   saveEvaluation: async (evalData: Partial<StudentEvaluation> & { studentId: string; courseCode: string }): Promise<StudentEvaluation> => {
     const all = StorageService.getEvaluations();
-    const isWeekly = evalData.evaluationType === 'weekly' || (evalData.weekNumber !== undefined && evalData.weekNumber !== null);
+    const isSoftSkills = evalData.evaluationType === 'soft_skills';
+    const isWeekly = !isSoftSkills && (evalData.evaluationType === 'weekly' || (evalData.weekNumber !== undefined && evalData.weekNumber !== null));
     
     const existingIdx = all.findIndex(e => {
       if (evalData.id && e.id === evalData.id) return true;
       if (e.studentId === evalData.studentId && e.courseCode === evalData.courseCode) {
+        if (isSoftSkills) {
+          return e.evaluationType === 'soft_skills';
+        }
         if (isWeekly) {
-          return e.weekNumber === evalData.weekNumber;
+          return e.evaluationType !== 'soft_skills' && e.weekNumber === evalData.weekNumber;
         } else {
-          return !e.weekNumber || e.evaluationType === 'comprehensive';
+          return e.evaluationType !== 'soft_skills' && (!e.weekNumber || e.evaluationType === 'comprehensive');
         }
       }
       return false;
@@ -3842,13 +3846,25 @@ export const StorageService = {
       logbookSubtotal = a3;
     }
 
+    // If soft skills evaluation with rubricScores (e.g. 6 criteria x 4 = 24 marks)
+    if (isSoftSkills && evalData.rubricScores) {
+      const entries = Object.values(evalData.rubricScores);
+      const maxMarks = evalData.softSkillsMaxMarks || Math.max(4, entries.length * 4);
+      const rawSum = entries.reduce((sum, val) => sum + Math.max(0, Math.min(4, Number(val) || 0)), 0);
+      softSkillsSubtotal = rawSum;
+      totalScore = maxMarks > 0 ? Math.round((rawSum / maxMarks) * 100) : 0;
+      grade = calculateUTeMGrade(totalScore).grade;
+      technicalSubtotal = 0;
+      logbookSubtotal = 0;
+    }
+
     let saved: StudentEvaluation;
 
     if (existingIdx !== -1) {
       saved = {
         ...all[existingIdx],
         ...evalData,
-        evaluationType: isWeekly ? 'weekly' : (evalData.evaluationType || 'comprehensive'),
+        evaluationType: isSoftSkills ? 'soft_skills' : isWeekly ? 'weekly' : (evalData.evaluationType || 'comprehensive'),
         scores,
         technicalSubtotal,
         softSkillsSubtotal,
@@ -3869,13 +3885,17 @@ export const StorageService = {
         companyAddress: evalData.companyAddress || '',
         courseCode: evalData.courseCode,
         courseName: evalData.courseName || evalData.courseCode,
-        evaluationType: isWeekly ? 'weekly' : (evalData.evaluationType || 'comprehensive'),
-        weekNumber: evalData.weekNumber,
+        evaluationType: isSoftSkills ? 'soft_skills' : isWeekly ? 'weekly' : (evalData.evaluationType || 'comprehensive'),
+        weekNumber: isSoftSkills ? undefined : evalData.weekNumber,
         startDate: evalData.startDate,
         endDate: evalData.endDate,
         weeklyTaskTitle: evalData.weeklyTaskTitle,
         weeklyDeliverableNotes: evalData.weeklyDeliverableNotes,
-        weeklyScores: evalData.weeklyScores,
+        weeklyScores: isSoftSkills ? undefined : evalData.weeklyScores,
+        rubricScores: evalData.rubricScores,
+        softSkillsWeightPercent: evalData.softSkillsWeightPercent,
+        softSkillsMaxMarks: evalData.softSkillsMaxMarks,
+        jiWeightedScore: evalData.jiWeightedScore,
         lecturerId: evalData.lecturerId || '',
         lecturerName: evalData.lecturerName || '',
         lecturerStaffId: evalData.lecturerStaffId || '',

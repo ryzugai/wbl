@@ -300,7 +300,7 @@ export interface StudentEvaluationCriteriaScores {
   reflectionQuality: number;   // 0 - 10
 }
 
-export type EvaluationFormType = 'weekly' | 'comprehensive';
+export type EvaluationFormType = 'weekly' | 'comprehensive' | 'soft_skills';
 
 export interface StudentEvaluation {
   id: string;
@@ -326,6 +326,8 @@ export interface StudentEvaluation {
     total: number;
   };
   rubricScores?: Record<string, number>;
+  softSkillsWeightPercent?: number;
+  softSkillsMaxMarks?: number;
   jiWeightedScore?: number;
   tpfWeightedScore?: number;
   lecturerId: string;

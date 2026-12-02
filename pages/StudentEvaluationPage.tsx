@@ -7,6 +7,9 @@ import {
   generateCourseGradeSummaryPrint, 
   generateCourseRubricPrint, 
   generateWeeklyStudentAssessmentPrint,
+  generateMultiWeekAssessmentPrint,
+  generateSoftSkillsAssessmentPrint,
+  getSoftSkillsRubricPart,
   CourseStudentGradeRecord 
 } from '../utils/evaluationGenerator';
 import { 
@@ -92,6 +95,13 @@ export const StudentEvaluationPage: React.FC<StudentEvaluationPageProps> = ({
   const [studentWeeklyLogbook, setStudentWeeklyLogbook] = useState<WeeklyLogbook | null>(null);
   const [isViewingLogbookModalOpen, setIsViewingLogbookModalOpen] = useState(false);
   const [selectedIndustrySector, setSelectedIndustrySector] = useState<'all' | 'universal' | 'perkhidmatan' | 'pembarangan' | 'perdagangan' | 'pembuatan'>('all');
+
+  // Soft Skills (Kemahiran Insaniah) Assessment Modal States
+  const [isSoftSkillsModalOpen, setIsSoftSkillsModalOpen] = useState(false);
+  const [softSkillsRubricScores, setSoftSkillsRubricScores] = useState<Record<string, number>>({});
+  const [softSkillsTrainerComments, setSoftSkillsTrainerComments] = useState<string>('');
+  const [softSkillsTrainerRecommendation, setSoftSkillsTrainerRecommendation] = useState<string>('');
+  const [softSkillsTrainerSignature, setSoftSkillsTrainerSignature] = useState<string | undefined>(undefined);
 
   // Official UTeM Rubrics View State (matching lampiran)
   const [selectedRubricCourseCode, setSelectedRubricCourseCode] = useState<string>('BTMT 3273(i)');
@@ -423,6 +433,7 @@ export const StudentEvaluationPage: React.FC<StudentEvaluationPageProps> = ({
     if (!currentSelectedStudent) return new Map<number, StudentEvaluation>();
     const map = new Map<number, StudentEvaluation>();
     evaluations.forEach(e => {
+      if (e.evaluationType === 'soft_skills') return;
       const matchStudent = e.studentMatric === currentSelectedStudent.studentMatric || e.studentId === currentSelectedStudent.studentId;
       const matchCourse = e.courseCode === selectedWeeklyCourseCode;
       const isWeekly = e.evaluationType === 'weekly' || (e.weekNumber !== undefined && e.weekNumber !== null);
@@ -440,6 +451,19 @@ export const StudentEvaluationPage: React.FC<StudentEvaluationPageProps> = ({
   const activeCourseSequenceItem = useMemo(() => {
     return WBL_COURSE_SEQUENCE.find(c => c.courseCode === selectedWeeklyCourseCode) || WBL_COURSE_SEQUENCE[0];
   }, [selectedWeeklyCourseCode]);
+
+  const currentSoftSkillsSpec = useMemo(() => {
+    return getSoftSkillsRubricPart(selectedWeeklyCourseCode);
+  }, [selectedWeeklyCourseCode]);
+
+  const studentSoftSkillsEval = useMemo(() => {
+    if (!currentSelectedStudent) return undefined;
+    return evaluations.find(e =>
+      e.evaluationType === 'soft_skills' &&
+      e.courseCode === selectedWeeklyCourseCode &&
+      (e.studentMatric === currentSelectedStudent.studentMatric || e.studentId === currentSelectedStudent.studentId)
+    );
+  }, [evaluations, currentSelectedStudent, selectedWeeklyCourseCode]);
 
   // Open Weekly Assessment Form Modal
   const handleOpenWeeklyModal = (weekConfig: WeeklyAssessmentConfig) => {
@@ -633,6 +657,218 @@ export const StudentEvaluationPage: React.FC<StudentEvaluationPageProps> = ({
       updatedAt: new Date().toISOString()
     };
     generateWeeklyStudentAssessmentPrint(evalObj, weekConfig, language);
+  };
+
+  // Print consolidated multi-week (5 weeks / all course weeks) assessment sheet with sign-once sync
+  const handlePrintMultiWeekEvaluation = () => {
+    if (!currentSelectedStudent) return;
+    if (currentWeeklyConfigs.length === 0) {
+      generateCourseRubricPrint(selectedWeeklyCourseCode, language);
+      return;
+    }
+
+    const assignedLec = getCourseAssignedLecturer(selectedWeeklyCourseCode);
+    const evaluationsByWeek: Record<number, StudentEvaluation | undefined> = {};
+    let existingTrainerSig: string | undefined;
+    let existingLecturerSig: string | undefined;
+    let existingTrainerName = isTrainer ? currentUser.name : '';
+    let existingTrainerPosition = isTrainer ? (currentUser.company_position || 'Jurulatih Industri') : 'Jurulatih Industri';
+    let existingTrainerCompany = isTrainer
+      ? (currentUser.company_affiliation || currentSelectedStudent.companyName)
+      : currentSelectedStudent.companyName;
+
+    currentWeeklyConfigs.forEach(wc => {
+      const ev = studentWeeklyEvalsMap.get(wc.week);
+      evaluationsByWeek[wc.week] = ev;
+      if (ev) {
+        if (!existingTrainerSig && ev.trainerSignature) existingTrainerSig = ev.trainerSignature;
+        if (!existingLecturerSig && ev.lecturerSignature) existingLecturerSig = ev.lecturerSignature;
+        if (!existingTrainerName && ev.trainerName) existingTrainerName = ev.trainerName;
+        if (ev.trainerPosition) existingTrainerPosition = ev.trainerPosition;
+        if (ev.trainerCompany) existingTrainerCompany = ev.trainerCompany;
+      }
+    });
+
+    const savedCurrentSig = getSavedUserSignature(currentUser.id) || currentUser.digital_signature;
+
+    generateMultiWeekAssessmentPrint({
+      student: {
+        studentId: currentSelectedStudent.studentId,
+        studentName: currentSelectedStudent.studentName,
+        studentMatric: currentSelectedStudent.studentMatric,
+        studentProgram: currentSelectedStudent.studentProgram || 'SARJANA MUDA TEKNOUSAHAWANAN (BTEC)',
+        companyName: currentSelectedStudent.companyName
+      },
+      course: {
+        courseCode: selectedWeeklyCourseCode,
+        courseName: activeCourseSequenceItem?.courseName || currentWeeklyConfigs[0]?.courseName || selectedWeeklyCourseCode,
+        jiWeightPercent: activeCourseSequenceItem?.jiWeightPercent || 40,
+        lecturerName: assignedLec?.lecturerName || facultyLecturers[0]?.name || 'Pensyarah Kursus FPTT',
+        lecturerStaffId: assignedLec?.lecturerStaffId || ''
+      },
+      trainer: {
+        trainerName: existingTrainerName || currentUser.name || 'Jurulatih Industri',
+        trainerPosition: existingTrainerPosition,
+        trainerCompany: existingTrainerCompany
+      },
+      weekConfigs: currentWeeklyConfigs,
+      evaluationsByWeek,
+      initialTrainerSignature: existingTrainerSig || (isTrainer ? savedCurrentSig : undefined),
+      initialLecturerSignature: existingLecturerSig || (isLecturer ? savedCurrentSig : undefined),
+      language
+    });
+  };
+
+  // Open Soft Skills (Kemahiran Insaniah) Evaluation Modal
+  const handleOpenSoftSkillsModal = () => {
+    const criteria = currentSoftSkillsSpec.part?.criteria || [];
+    const initialScores: Record<string, number> = {};
+    criteria.forEach(c => {
+      const existingVal = studentSoftSkillsEval?.rubricScores?.[c.id];
+      initialScores[c.id] = existingVal ? Number(existingVal) : 3;
+    });
+    setSoftSkillsRubricScores(initialScores);
+    setSoftSkillsTrainerComments(
+      studentSoftSkillsEval?.trainerComments ||
+      'Pelajar mempamerkan sahsiah profesional, etika kerja, komunikasi dan kerjasama berpasukan yang baik sepanjang latihan WBL di industri.'
+    );
+    setSoftSkillsTrainerRecommendation(
+      studentSoftSkillsEval?.trainerRecommendation ||
+      'Kekalkan disiplin kerja, keyakinan komunikasi dan inisiatif penyelesaian masalah.'
+    );
+    setSoftSkillsTrainerSignature(
+      studentSoftSkillsEval?.trainerSignature ||
+      getSavedUserSignature(currentUser.id) ||
+      currentUser.digital_signature
+    );
+    setIsSoftSkillsModalOpen(true);
+  };
+
+  // Save Soft Skills Evaluation
+  const handleSaveSoftSkillsEvaluation = async (submitNow: boolean = false) => {
+    if (!currentSelectedStudent) return;
+    setIsSaving(true);
+    try {
+      const assignment = getCourseAssignedLecturer(selectedWeeklyCourseCode);
+      const part = currentSoftSkillsSpec.part;
+      const criteria = part?.criteria || [];
+      const maxMarks = criteria.reduce((sum, c) => sum + (c.maxScore || 4), 0) || 24;
+      const weightPercent = part?.weightagePercent || 20;
+      const rawTotal = criteria.reduce((sum, c) => sum + (Number(softSkillsRubricScores[c.id]) || 0), 0);
+      const totalScore = maxMarks > 0 ? Math.round((rawTotal / maxMarks) * 100) : 0;
+      const gradeObj = calculateUTeMGrade(totalScore);
+      const jiWeightedScore = maxMarks > 0 ? Number(((rawTotal / maxMarks) * weightPercent).toFixed(2)) : 0;
+
+      const evalData: Partial<StudentEvaluation> & { studentId: string; courseCode: string } = {
+        id: studentSoftSkillsEval?.id,
+        studentId: currentSelectedStudent.studentId,
+        studentName: currentSelectedStudent.studentName,
+        studentMatric: currentSelectedStudent.studentMatric,
+        studentProgram: currentSelectedStudent.studentProgram,
+        companyName: currentSelectedStudent.companyName,
+        courseCode: selectedWeeklyCourseCode,
+        courseName: activeCourseSequenceItem?.courseName || currentSoftSkillsSpec.courseName || selectedWeeklyCourseCode,
+        evaluationType: 'soft_skills',
+        rubricScores: { ...softSkillsRubricScores },
+        softSkillsWeightPercent: weightPercent,
+        softSkillsMaxMarks: maxMarks,
+        jiWeightedScore,
+        trainerId: currentUser.id,
+        trainerName: currentUser.name,
+        trainerPosition: currentUser.company_position || currentUser.company_affiliation || 'Jurulatih Industri',
+        trainerCompany: currentUser.company_affiliation || currentSelectedStudent.companyName,
+        trainerEmail: currentUser.email,
+        trainerPhone: currentUser.phone,
+        lecturerId: assignment?.lecturerId || facultyLecturers[0]?.id || '',
+        lecturerName: assignment?.lecturerName || facultyLecturers[0]?.name || 'Pensyarah Kursus FPTT',
+        lecturerStaffId: assignment?.lecturerStaffId || '',
+        lecturerEmail: assignment?.lecturerEmail || '',
+        technicalSubtotal: 0,
+        softSkillsSubtotal: rawTotal,
+        logbookSubtotal: 0,
+        totalScore,
+        grade: gradeObj.grade,
+        trainerComments: softSkillsTrainerComments,
+        trainerRecommendation: softSkillsTrainerRecommendation,
+        trainerSignature: softSkillsTrainerSignature,
+        status: submitNow ? 'submitted_by_trainer' : 'draft',
+        submittedAt: submitNow ? new Date().toISOString() : studentSoftSkillsEval?.submittedAt
+      };
+
+      if (softSkillsTrainerSignature) {
+        saveUserSignature(currentUser.id, softSkillsTrainerSignature);
+      }
+
+      await StorageService.saveEvaluation(evalData);
+      toast.success(
+        submitNow
+          ? `Penilaian Soft Skills ${selectedWeeklyCourseCode} berjaya dihantar kepada Pensyarah Kursus (${assignment?.lecturerName || 'Ditugaskan'})!`
+          : `Draf penilaian Soft Skills ${selectedWeeklyCourseCode} berjaya disimpan.`
+      );
+      setIsSoftSkillsModalOpen(false);
+      loadData();
+    } catch (err: any) {
+      toast.error(`Gagal menyimpan penilaian Soft Skills: ${err.message || 'Ralat'}`);
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  // Print Soft Skills Assessment Sheet (with UTeM logo + draw/upload digital signature)
+  const handlePrintSoftSkillsEvaluation = (existingEval?: StudentEvaluation) => {
+    if (!currentSelectedStudent && !existingEval) return;
+    const assignedLec = getCourseAssignedLecturer(existingEval?.courseCode || selectedWeeklyCourseCode);
+    const part = getSoftSkillsRubricPart(existingEval?.courseCode || selectedWeeklyCourseCode).part;
+    const criteria = part?.criteria || [];
+    const maxMarks = criteria.reduce((sum, c) => sum + (c.maxScore || 4), 0) || 24;
+    const weightPercent = part?.weightagePercent || 20;
+    const savedSig = getSavedUserSignature(currentUser.id) || currentUser.digital_signature;
+
+    const evalObj: StudentEvaluation = existingEval
+      ? {
+          ...existingEval,
+          trainerSignature: existingEval.trainerSignature || (isTrainer ? savedSig : undefined),
+          lecturerSignature: existingEval.lecturerSignature || (isLecturer ? savedSig : undefined)
+        }
+      : {
+          id: `temp_softskills_${selectedWeeklyCourseCode}`,
+          studentId: currentSelectedStudent!.studentId,
+          studentName: currentSelectedStudent!.studentName,
+          studentMatric: currentSelectedStudent!.studentMatric,
+          studentProgram: currentSelectedStudent!.studentProgram,
+          companyName: currentSelectedStudent!.companyName,
+          courseCode: selectedWeeklyCourseCode,
+          courseName: activeCourseSequenceItem?.courseName || currentSoftSkillsSpec.courseName || selectedWeeklyCourseCode,
+          evaluationType: 'soft_skills',
+          rubricScores: {},
+          softSkillsWeightPercent: weightPercent,
+          softSkillsMaxMarks: maxMarks,
+          trainerId: currentUser.id,
+          trainerName: isTrainer ? currentUser.name : 'Jurulatih Industri',
+          trainerPosition: isTrainer ? (currentUser.company_position || 'Jurulatih Industri') : 'Jurulatih Industri',
+          trainerCompany: currentSelectedStudent!.companyName,
+          lecturerId: assignedLec?.lecturerId || '',
+          lecturerName: assignedLec?.lecturerName || facultyLecturers[0]?.name || 'Pensyarah Kursus FPTT',
+          lecturerStaffId: assignedLec?.lecturerStaffId || '',
+          scores: {
+            taskKnowledge: 0, workQuality: 0, problemSolving: 0, toolCompetency: 0,
+            punctuality: 0, communication: 0, workEthics: 0, adaptability: 0,
+            logbookQuality: 0, reflectionQuality: 0
+          },
+          technicalSubtotal: 0,
+          softSkillsSubtotal: 0,
+          logbookSubtotal: 0,
+          totalScore: 0,
+          grade: '-',
+          trainerComments: '',
+          trainerSignature: isTrainer ? savedSig : undefined,
+          lecturerSignature: isLecturer ? savedSig : undefined,
+          status: 'draft',
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString()
+        };
+
+    generateSoftSkillsAssessmentPrint(evalObj, language);
   };
 
   // Handle open Evaluation Form (new or edit)
@@ -1796,21 +2032,26 @@ export const StudentEvaluationPage: React.FC<StudentEvaluationPageProps> = ({
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <button
-                      onClick={() => {
-                        // Print the first evaluated week or generate rubric
-                        const firstEval = studentWeeklyEvalsMap.get(1);
-                        if (firstEval && weekConfigs[0]) {
-                          generateWeeklyStudentAssessmentPrint(firstEval, weekConfigs[0], language);
-                        } else {
-                          generateCourseRubricPrint(selectedWeeklyCourseCode, language);
-                        }
-                      }}
-                      className="px-3.5 py-2 bg-white hover:bg-slate-100 border border-slate-300 text-slate-800 rounded-xl text-xs font-bold shadow-xs transition-all flex items-center gap-1.5"
+                      onClick={handlePrintMultiWeekEvaluation}
+                      className="px-3.5 py-2 bg-blue-700 hover:bg-blue-800 text-white rounded-xl text-xs font-bold shadow-xs transition-all flex items-center gap-1.5"
+                      title={`Papar kesemua ${totalWeeksInCourse} minggu keputusan penilaian & sign sekali untuk semua minggu`}
                     >
                       <Printer size={14} />
-                      <span>{language === 'ms' ? 'Cetak Borang Pentaksiran' : 'Print Assessment Sheet'}</span>
+                      <span>
+                        {language === 'ms'
+                          ? `Cetak Borang Pentaksiran (${totalWeeksInCourse} Minggu)`
+                          : `Print ${totalWeeksInCourse}-Week Assessment`}
+                      </span>
+                    </button>
+                    <button
+                      onClick={() => handlePrintSoftSkillsEvaluation(studentSoftSkillsEval)}
+                      className="px-3.5 py-2 bg-white hover:bg-emerald-50 border border-emerald-300 text-emerald-800 rounded-xl text-xs font-bold shadow-xs transition-all flex items-center gap-1.5"
+                      title="Cetak & tandatangan digital borang penilaian Kemahiran Insaniah (Soft Skills)"
+                    >
+                      <Award size={14} className="text-emerald-600" />
+                      <span>{language === 'ms' ? 'Cetak Soft Skills' : 'Print Soft Skills'}</span>
                     </button>
                   </div>
                 </div>
@@ -1870,6 +2111,101 @@ export const StudentEvaluationPage: React.FC<StudentEvaluationPageProps> = ({
                     <div className="text-[10px] font-semibold text-indigo-600 mt-1">
                       Komponen Rasmi Jurulatih
                     </div>
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
+
+          {/* Soft Skills (Kemahiran Insaniah) Official Assessment Card */}
+          {currentSelectedStudent && currentSoftSkillsSpec.part && (() => {
+            const ssPart = currentSoftSkillsSpec.part!;
+            const ssCriteria = ssPart.criteria || [];
+            const ssMaxMarks = ssCriteria.reduce((s, c) => s + (c.maxScore || 4), 0) || 24;
+            const ssWeight = ssPart.weightagePercent || 20;
+            const ssScores = studentSoftSkillsEval?.rubricScores || {};
+            const ssHasScore = Object.keys(ssScores).length > 0;
+            const ssRaw = ssCriteria.reduce((s, c) => s + (Number(ssScores[c.id]) || 0), 0);
+            const ssPct = ssHasScore && ssMaxMarks > 0 ? Math.round((ssRaw / ssMaxMarks) * 100) : 0;
+            const ssWeighted = ssHasScore && ssMaxMarks > 0 ? ((ssRaw / ssMaxMarks) * ssWeight).toFixed(1) : '0.0';
+            const ssGrade = ssHasScore ? calculateUTeMGrade(ssPct) : null;
+            const canLecVerifySoftSkills =
+              Boolean(studentSoftSkillsEval && studentSoftSkillsEval.status === 'submitted_by_trainer') &&
+              canUserVerifyCourse(selectedWeeklyCourseCode);
+
+            return (
+              <div className="bg-gradient-to-r from-emerald-50 via-teal-50/70 to-white border border-emerald-200/90 p-5 rounded-3xl shadow-xs">
+                <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4">
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-[10px] font-black uppercase tracking-wider px-2.5 py-0.5 rounded-lg bg-emerald-700 text-white">
+                        Penilaian Soft Skills • {ssPart.partCode} ({ssWeight}%)
+                      </span>
+                      {studentSoftSkillsEval?.status === 'verified_by_lecturer' ? (
+                        <span className="text-[11px] font-bold text-emerald-800 bg-emerald-100 border border-emerald-300 px-2.5 py-0.5 rounded-lg flex items-center gap-1">
+                          <CheckCircle2 size={12} />
+                          Disahkan Pensyarah ({ssRaw}/{ssMaxMarks} • {ssPct}% • Gred {ssGrade?.grade})
+                        </span>
+                      ) : studentSoftSkillsEval?.status === 'submitted_by_trainer' ? (
+                        <span className="text-[11px] font-bold text-amber-800 bg-amber-100 border border-amber-300 px-2.5 py-0.5 rounded-lg flex items-center gap-1">
+                          <Clock size={12} />
+                          Menunggu Pengesahan Pensyarah ({ssRaw}/{ssMaxMarks} • {ssPct}%)
+                        </span>
+                      ) : ssHasScore ? (
+                        <span className="text-[11px] font-bold text-blue-800 bg-blue-100 border border-blue-200 px-2.5 py-0.5 rounded-lg">
+                          Draf Disimpan ({ssRaw}/{ssMaxMarks} • {ssPct}%)
+                        </span>
+                      ) : (
+                        <span className="text-[11px] font-semibold text-slate-500 bg-white border border-slate-200 px-2.5 py-0.5 rounded-lg">
+                          Belum Dinilai ({ssCriteria.length} Kriteria • Maks {ssMaxMarks} Markah)
+                        </span>
+                      )}
+                    </div>
+                    <h4 className="text-sm sm:text-base font-black text-slate-900">
+                      {ssPart.partTitle}
+                    </h4>
+                    <p className="text-xs text-slate-600 max-w-2xl">
+                      {ssPart.description}
+                      {ssHasScore && (
+                        <span className="ml-2 font-bold text-emerald-700">
+                          • Sumbangan Pemberat: {ssWeighted} / {ssWeight}%
+                        </span>
+                      )}
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    {(isTrainer || isCoordinator) && (
+                      <button
+                        onClick={handleOpenSoftSkillsModal}
+                        className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold shadow-xs transition-all flex items-center gap-1.5"
+                      >
+                        <Edit3 size={14} />
+                        <span>
+                          {ssHasScore
+                            ? (language === 'ms' ? 'Kemaskini Soft Skills' : 'Edit Soft Skills')
+                            : (language === 'ms' ? 'Nilai Soft Skills' : 'Evaluate Soft Skills')}
+                        </span>
+                      </button>
+                    )}
+
+                    {canLecVerifySoftSkills && studentSoftSkillsEval && (
+                      <button
+                        onClick={() => handleOpenReviewModal(studentSoftSkillsEval)}
+                        className="px-3.5 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold shadow-xs transition-all flex items-center gap-1.5"
+                      >
+                        <ShieldCheck size={14} />
+                        <span>{language === 'ms' ? 'Sahkan Soft Skills' : 'Verify Soft Skills'}</span>
+                      </button>
+                    )}
+
+                    <button
+                      onClick={() => handlePrintSoftSkillsEvaluation(studentSoftSkillsEval)}
+                      className="px-3.5 py-2 bg-white hover:bg-emerald-100/60 border border-emerald-300 text-emerald-900 rounded-xl text-xs font-bold shadow-xs transition-all flex items-center gap-1.5"
+                    >
+                      <Printer size={14} />
+                      <span>{language === 'ms' ? 'Cetak / Sign PDF Soft Skills' : 'Print / Sign Soft Skills PDF'}</span>
+                    </button>
                   </div>
                 </div>
               </div>
@@ -2876,7 +3212,17 @@ export const StudentEvaluationPage: React.FC<StudentEvaluationPageProps> = ({
 
                               {/* PDF Print */}
                               <button
-                                onClick={() => generateEvaluationPrint(evalItem, language)}
+                                onClick={() => {
+                                  if (evalItem.evaluationType === 'soft_skills') {
+                                    generateSoftSkillsAssessmentPrint(evalItem, language);
+                                  } else if (evalItem.evaluationType === 'weekly' || evalItem.weekNumber) {
+                                    const wkList = UTEM_WEEKLY_ASSESSMENTS[evalItem.courseCode] || [];
+                                    const wkCfg = wkList.find(w => w.week === evalItem.weekNumber);
+                                    generateWeeklyStudentAssessmentPrint(evalItem, wkCfg, language);
+                                  } else {
+                                    generateEvaluationPrint(evalItem, language);
+                                  }
+                                }}
                                 className="p-1.5 text-blue-600 hover:bg-blue-50 rounded-xl"
                                 title="Cetak / Muat Turun Borang Rasmi PDF"
                               >
@@ -5122,6 +5468,214 @@ export const StudentEvaluationPage: React.FC<StudentEvaluationPageProps> = ({
       )}
 
       {/* ========================================================================= */}
+      {/* MODAL 0B: BORANG PENILAIAN SOFT SKILLS (KEMAHIRAN INSANIAH)               */}
+      {/* ========================================================================= */}
+      {isSoftSkillsModalOpen && currentSelectedStudent && currentSoftSkillsSpec.part && (() => {
+        const ssPart = currentSoftSkillsSpec.part!;
+        const ssCriteria = ssPart.criteria || [];
+        const ssMaxMarks = ssCriteria.reduce((sum, c) => sum + (c.maxScore || 4), 0) || 24;
+        const ssWeight = ssPart.weightagePercent || 20;
+        const ssRawTotal = ssCriteria.reduce((sum, c) => sum + (Number(softSkillsRubricScores[c.id]) || 0), 0);
+        const ssPercent = ssMaxMarks > 0 ? Math.round((ssRawTotal / ssMaxMarks) * 100) : 0;
+        const ssWeighted = ssMaxMarks > 0 ? ((ssRawTotal / ssMaxMarks) * ssWeight).toFixed(1) : '0.0';
+        const ssGrade = calculateUTeMGrade(ssPercent);
+
+        return (
+          <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4 backdrop-blur-sm animate-fadeIn">
+            <div className="bg-white rounded-3xl max-w-4xl w-full max-h-[92vh] overflow-hidden flex flex-col shadow-2xl border border-slate-200">
+              {/* Modal Header */}
+              <div className="p-5 sm:p-6 bg-gradient-to-r from-emerald-900 to-teal-900 text-white flex justify-between items-start gap-4">
+                <div>
+                  <span className="text-[10px] font-bold bg-white/20 px-2.5 py-0.5 rounded-full uppercase tracking-wider text-emerald-100">
+                    {ssPart.partCode} • Pemberat Rasmi {ssWeight}% • {selectedWeeklyCourseCode}
+                  </span>
+                  <h3 className="text-lg sm:text-xl font-black mt-1.5">
+                    Penilaian Kemahiran Insaniah (Soft Skills) Industri
+                  </h3>
+                  <p className="text-xs text-emerald-100 mt-0.5">
+                    Pelajar: <strong>{currentSelectedStudent.studentName}</strong> ({currentSelectedStudent.studentMatric}) • {currentSelectedStudent.companyName}
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setIsSoftSkillsModalOpen(false)}
+                  className="p-1.5 text-white/80 hover:text-white hover:bg-white/10 rounded-xl"
+                >
+                  ✕
+                </button>
+              </div>
+
+              {/* Modal Body */}
+              <div className="p-5 sm:p-6 overflow-y-auto space-y-5 flex-1 bg-slate-50">
+                <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-4 text-xs text-emerald-950">
+                  <div className="font-bold text-emerald-900">{ssPart.partTitle}</div>
+                  <p className="text-emerald-800/90 mt-1">{ssPart.description}</p>
+                </div>
+
+                {/* Soft Skills Criteria */}
+                <div className="space-y-4">
+                  {ssCriteria.map((criterion, idx) => {
+                    const currentVal = Number(softSkillsRubricScores[criterion.id]) || 3;
+                    const levels: Array<{ score: 1 | 2 | 3 | 4; label: string; desc: string }> = [
+                      { score: 4, label: 'Cemerlang (4)', desc: criterion.levels[4] },
+                      { score: 3, label: 'Baik (3)', desc: criterion.levels[3] },
+                      { score: 2, label: 'Sederhana (2)', desc: criterion.levels[2] },
+                      { score: 1, label: 'Lemah (1)', desc: criterion.levels[1] }
+                    ];
+
+                    return (
+                      <div key={criterion.id} className="bg-white p-4 rounded-2xl border border-slate-200 shadow-xs space-y-3">
+                        <div className="flex justify-between items-start gap-2">
+                          <div>
+                            <span className="text-[10px] font-black text-emerald-700 uppercase tracking-wider">
+                              Kriteria {idx + 1} / {ssCriteria.length}
+                            </span>
+                            <h5 className="text-sm font-bold text-slate-900">{criterion.title}</h5>
+                          </div>
+                          <span className="px-2.5 py-1 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 font-black text-xs shrink-0">
+                            {currentVal} / {criterion.maxScore || 4}
+                          </span>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+                          {levels.map(lv => (
+                            <button
+                              key={lv.score}
+                              type="button"
+                              onClick={() =>
+                                setSoftSkillsRubricScores(prev => ({ ...prev, [criterion.id]: lv.score }))
+                              }
+                              className={`p-2.5 rounded-xl border text-left transition-all flex flex-col justify-between ${
+                                currentVal === lv.score
+                                  ? lv.score === 4
+                                    ? 'bg-emerald-600 text-white border-emerald-700 shadow-sm'
+                                    : lv.score === 3
+                                    ? 'bg-blue-600 text-white border-blue-700 shadow-sm'
+                                    : lv.score === 2
+                                    ? 'bg-amber-600 text-white border-amber-700 shadow-sm'
+                                    : 'bg-rose-600 text-white border-rose-700 shadow-sm'
+                                  : 'bg-white text-slate-700 hover:bg-slate-100 border-slate-200'
+                              }`}
+                            >
+                              <span className="font-black text-xs">{lv.label}</span>
+                              <span
+                                className={`text-[10px] mt-1 leading-snug ${
+                                  currentVal === lv.score ? 'text-white/95' : 'text-slate-500'
+                                }`}
+                              >
+                                {lv.desc}
+                              </span>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* Live Summary Banner */}
+                <div className="bg-gradient-to-r from-emerald-900 to-teal-900 text-white p-4 rounded-2xl flex flex-wrap items-center justify-between gap-4 shadow-xs">
+                  <div>
+                    <span className="text-[10px] uppercase tracking-wider text-emerald-200 block font-bold">
+                      Rumusan Markah Soft Skills ({selectedWeeklyCourseCode})
+                    </span>
+                    <div className="text-lg font-black mt-0.5">
+                      {ssRawTotal} / {ssMaxMarks} Markah ({ssPercent}%)
+                    </div>
+                  </div>
+                  <div className="text-right">
+                    <span className="text-[10px] text-emerald-200 block uppercase font-bold">
+                      Sumbangan Pemberat ({ssWeight}%) & Gred UTeM
+                    </span>
+                    <span className="text-lg font-black text-amber-300">
+                      {ssWeighted} / {ssWeight}% • Gred {ssGrade.grade} ({ssGrade.status})
+                    </span>
+                  </div>
+                </div>
+
+                {/* Qualitative Comments */}
+                <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs space-y-4">
+                  <h4 className="font-bold text-slate-900 text-sm">
+                    Ulasan & Perakuan Kemahiran Insaniah oleh Jurulatih Industri:
+                  </h4>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">
+                      Ulasan Sahsiah, Komunikasi & Etika Kerja Pelajar:
+                    </label>
+                    <textarea
+                      rows={3}
+                      value={softSkillsTrainerComments}
+                      onChange={e => setSoftSkillsTrainerComments(e.target.value)}
+                      placeholder="Nyatakan pemerhatian sikap, etika, ketepatan masa, komunikasi dan kerjasama pelajar..."
+                      className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs text-slate-800 bg-white outline-none focus:ring-2 focus:ring-emerald-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">
+                      Cadangan Penambahbaikan / Syor Jurulatih:
+                    </label>
+                    <input
+                      type="text"
+                      value={softSkillsTrainerRecommendation}
+                      onChange={e => setSoftSkillsTrainerRecommendation(e.target.value)}
+                      placeholder="cth: Teruskan sikap proaktif dan kepimpinan dalam tugasan berkumpulan..."
+                      className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs text-slate-800 bg-white outline-none focus:ring-2 focus:ring-emerald-500"
+                    />
+                  </div>
+                </div>
+
+                {/* Digital Signature Pad */}
+                <DigitalSignaturePad
+                  label="Tandatangan Digital Jurulatih Industri (Lukis / Muat Naik)"
+                  subtitle="Tandatangan digital ini akan dipaparkan secara rasmi pada cetakan & PDF borang penilaian Soft Skills UTeM."
+                  value={softSkillsTrainerSignature}
+                  onChange={setSoftSkillsTrainerSignature}
+                  storageKey={currentUser.id}
+                  accentColor="emerald"
+                />
+              </div>
+
+              {/* Modal Footer */}
+              <div className="p-4 sm:p-5 bg-white border-t border-slate-200 flex flex-col sm:flex-row justify-between items-center gap-3">
+                <div className="text-xs font-bold text-slate-600">
+                  Soft Skills: <span className="text-emerald-700 font-black">{ssRawTotal} / {ssMaxMarks}</span> ({ssPercent}% • {ssWeighted}/{ssWeight}%)
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto justify-end">
+                  <button
+                    type="button"
+                    onClick={() => setIsSoftSkillsModalOpen(false)}
+                    className="px-4 py-2 border border-slate-300 text-slate-700 hover:bg-slate-100 rounded-xl text-xs font-bold transition-all"
+                  >
+                    Batal
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isSaving}
+                    onClick={() => handleSaveSoftSkillsEvaluation(false)}
+                    className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5"
+                  >
+                    <Save size={14} />
+                    <span>Simpan Draf</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isSaving}
+                    onClick={() => handleSaveSoftSkillsEvaluation(true)}
+                    className="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-black shadow-md transition-all flex items-center gap-1.5"
+                  >
+                    <Check size={15} />
+                    <span>Hantar & Sahkan Soft Skills</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* ========================================================================= */}
       {/* MODAL 1: BORANG PENILAIAN PELAJAR (EVALUATION FORM FOR TRAINER)           */}
       {/* ========================================================================= */}
       {isFormModalOpen && editingEvaluation && (
@@ -5790,7 +6344,9 @@ export const StudentEvaluationPage: React.FC<StudentEvaluationPageProps> = ({
                       ...reviewingEvaluation,
                       lecturerSignature: lecturerSignatureInput || reviewingEvaluation.lecturerSignature
                     };
-                    if (evalForPrint.evaluationType === 'weekly' || evalForPrint.weekNumber) {
+                    if (evalForPrint.evaluationType === 'soft_skills') {
+                      generateSoftSkillsAssessmentPrint(evalForPrint, language);
+                    } else if (evalForPrint.evaluationType === 'weekly' || evalForPrint.weekNumber) {
                       const wkList = UTEM_WEEKLY_ASSESSMENTS[evalForPrint.courseCode] || [];
                       const wkCfg = wkList.find(w => w.week === evalForPrint.weekNumber);
                       generateWeeklyStudentAssessmentPrint(evalForPrint, wkCfg, language);
@@ -5818,18 +6374,28 @@ export const StudentEvaluationPage: React.FC<StudentEvaluationPageProps> = ({
               <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm flex flex-wrap items-center justify-between gap-4">
                 <div>
                   <span className="text-[10px] font-bold uppercase text-slate-400 tracking-wider">
-                    {language === 'ms' ? 'Markah Keseluruhan Industri:' : 'Overall Industry Score:'}
+                    {reviewingEvaluation.evaluationType === 'soft_skills'
+                      ? 'Markah Keseluruhan Soft Skills (Kemahiran Insaniah):'
+                      : (language === 'ms' ? 'Markah Keseluruhan Industri:' : 'Overall Industry Score:')}
                   </span>
                   <div className="text-3xl font-black text-blue-900 mt-0.5">
                     {reviewingEvaluation.totalScore} / 100
                   </div>
-                  <div className="text-xs text-slate-500 mt-1 flex gap-3">
-                    <span>Teknikal: <strong>{reviewingEvaluation.technicalSubtotal}/40</strong></span>
-                    <span>•</span>
-                    <span>Insaniah: <strong>{reviewingEvaluation.softSkillsSubtotal}/40</strong></span>
-                    <span>•</span>
-                    <span>Buku Log: <strong>{reviewingEvaluation.logbookSubtotal}/20</strong></span>
-                  </div>
+                  {reviewingEvaluation.evaluationType === 'soft_skills' ? (
+                    <div className="text-xs text-slate-500 mt-1 flex flex-wrap gap-3">
+                      <span>Skor Mentah: <strong>{reviewingEvaluation.softSkillsSubtotal} / {reviewingEvaluation.softSkillsMaxMarks || 24}</strong></span>
+                      <span>•</span>
+                      <span>Sumbangan Pemberat ({reviewingEvaluation.softSkillsWeightPercent || 20}%): <strong>{reviewingEvaluation.jiWeightedScore ?? 0}%</strong></span>
+                    </div>
+                  ) : (
+                    <div className="text-xs text-slate-500 mt-1 flex gap-3">
+                      <span>Teknikal: <strong>{reviewingEvaluation.technicalSubtotal}/40</strong></span>
+                      <span>•</span>
+                      <span>Insaniah: <strong>{reviewingEvaluation.softSkillsSubtotal}/40</strong></span>
+                      <span>•</span>
+                      <span>Buku Log: <strong>{reviewingEvaluation.logbookSubtotal}/20</strong></span>
+                    </div>
+                  )}
                 </div>
 
                 <div className="text-right">
@@ -5845,50 +6411,78 @@ export const StudentEvaluationPage: React.FC<StudentEvaluationPageProps> = ({
               {/* Rubric Breakdown Details */}
               <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm space-y-4">
                 <h4 className="font-bold text-slate-800 text-sm">
-                  {language === 'ms' ? 'Pecahan Markah Rubrik Penilaian' : 'Rubric Breakdown'}
+                  {reviewingEvaluation.evaluationType === 'soft_skills'
+                    ? 'Pecahan Markah Kriteria Soft Skills (Kemahiran Insaniah)'
+                    : (language === 'ms' ? 'Pecahan Markah Rubrik Penilaian' : 'Rubric Breakdown')}
                 </h4>
 
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
-                  {/* Part A */}
-                  <div className="p-3 bg-blue-50/50 rounded-xl border border-blue-200 space-y-2">
-                    <div className="font-bold text-blue-900 flex justify-between">
-                      <span>Kemahiran Teknikal:</span>
-                      <span>{reviewingEvaluation.technicalSubtotal}/40</span>
+                {reviewingEvaluation.evaluationType === 'soft_skills' ? (() => {
+                  const spec = getSoftSkillsRubricPart(reviewingEvaluation.courseCode);
+                  const criteria = spec.part?.criteria || [];
+                  const scores = reviewingEvaluation.rubricScores || {};
+                  return (
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+                      {criteria.map((c, idx) => {
+                        const sc = Number(scores[c.id]) || 0;
+                        return (
+                          <div key={c.id} className="p-3 bg-emerald-50/50 rounded-xl border border-emerald-200 flex items-center justify-between gap-3">
+                            <div>
+                              <div className="font-bold text-emerald-950">{idx + 1}. {c.title}</div>
+                              {sc >= 1 && sc <= 4 && (
+                                <div className="text-[11px] text-slate-600 mt-0.5">{c.levels[sc as 1 | 2 | 3 | 4]}</div>
+                              )}
+                            </div>
+                            <span className="px-2.5 py-1 rounded-lg bg-white border border-emerald-300 font-black text-emerald-800 shrink-0">
+                              {sc} / {c.maxScore || 4}
+                            </span>
+                          </div>
+                        );
+                      })}
                     </div>
-                    <div className="space-y-1 text-slate-600 text-[11px]">
-                      <div className="flex justify-between"><span>Pengetahuan Tugasan:</span> <strong>{reviewingEvaluation.scores?.taskKnowledge || 0}/10</strong></div>
-                      <div className="flex justify-between"><span>Kualiti Kerja:</span> <strong>{reviewingEvaluation.scores?.workQuality || 0}/10</strong></div>
-                      <div className="flex justify-between"><span>Penyelesaian Masalah:</span> <strong>{reviewingEvaluation.scores?.problemSolving || 0}/10</strong></div>
-                      <div className="flex justify-between"><span>Penggunaan Alatan:</span> <strong>{reviewingEvaluation.scores?.toolCompetency || 0}/10</strong></div>
+                  );
+                })() : (
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+                    {/* Part A */}
+                    <div className="p-3 bg-blue-50/50 rounded-xl border border-blue-200 space-y-2">
+                      <div className="font-bold text-blue-900 flex justify-between">
+                        <span>Kemahiran Teknikal:</span>
+                        <span>{reviewingEvaluation.technicalSubtotal}/40</span>
+                      </div>
+                      <div className="space-y-1 text-slate-600 text-[11px]">
+                        <div className="flex justify-between"><span>Pengetahuan Tugasan:</span> <strong>{reviewingEvaluation.scores?.taskKnowledge || 0}/10</strong></div>
+                        <div className="flex justify-between"><span>Kualiti Kerja:</span> <strong>{reviewingEvaluation.scores?.workQuality || 0}/10</strong></div>
+                        <div className="flex justify-between"><span>Penyelesaian Masalah:</span> <strong>{reviewingEvaluation.scores?.problemSolving || 0}/10</strong></div>
+                        <div className="flex justify-between"><span>Penggunaan Alatan:</span> <strong>{reviewingEvaluation.scores?.toolCompetency || 0}/10</strong></div>
+                      </div>
                     </div>
-                  </div>
 
-                  {/* Part B */}
-                  <div className="p-3 bg-emerald-50/50 rounded-xl border border-emerald-200 space-y-2">
-                    <div className="font-bold text-emerald-900 flex justify-between">
-                      <span>Kemahiran Insaniah:</span>
-                      <span>{reviewingEvaluation.softSkillsSubtotal}/40</span>
+                    {/* Part B */}
+                    <div className="p-3 bg-emerald-50/50 rounded-xl border border-emerald-200 space-y-2">
+                      <div className="font-bold text-emerald-900 flex justify-between">
+                        <span>Kemahiran Insaniah:</span>
+                        <span>{reviewingEvaluation.softSkillsSubtotal}/40</span>
+                      </div>
+                      <div className="space-y-1 text-slate-600 text-[11px]">
+                        <div className="flex justify-between"><span>Kedatangan & Masa:</span> <strong>{reviewingEvaluation.scores?.punctuality || 0}/10</strong></div>
+                        <div className="flex justify-between"><span>Komunikasi Pasukan:</span> <strong>{reviewingEvaluation.scores?.communication || 0}/10</strong></div>
+                        <div className="flex justify-between"><span>Etika & Integriti:</span> <strong>{reviewingEvaluation.scores?.workEthics || 0}/10</strong></div>
+                        <div className="flex justify-between"><span>Kebolehsuaian:</span> <strong>{reviewingEvaluation.scores?.adaptability || 0}/10</strong></div>
+                      </div>
                     </div>
-                    <div className="space-y-1 text-slate-600 text-[11px]">
-                      <div className="flex justify-between"><span>Kedatangan & Masa:</span> <strong>{reviewingEvaluation.scores?.punctuality || 0}/10</strong></div>
-                      <div className="flex justify-between"><span>Komunikasi Pasukan:</span> <strong>{reviewingEvaluation.scores?.communication || 0}/10</strong></div>
-                      <div className="flex justify-between"><span>Etika & Integriti:</span> <strong>{reviewingEvaluation.scores?.workEthics || 0}/10</strong></div>
-                      <div className="flex justify-between"><span>Kebolehsuaian:</span> <strong>{reviewingEvaluation.scores?.adaptability || 0}/10</strong></div>
-                    </div>
-                  </div>
 
-                  {/* Part C */}
-                  <div className="p-3 bg-purple-50/50 rounded-xl border border-purple-200 space-y-2">
-                    <div className="font-bold text-purple-900 flex justify-between">
-                      <span>Buku Log & Laporan:</span>
-                      <span>{reviewingEvaluation.logbookSubtotal}/20</span>
-                    </div>
-                    <div className="space-y-1 text-slate-600 text-[11px]">
-                      <div className="flex justify-between"><span>Ketelitian Logbook:</span> <strong>{reviewingEvaluation.scores?.logbookQuality || 0}/10</strong></div>
-                      <div className="flex justify-between"><span>Refleksi Mingguan:</span> <strong>{reviewingEvaluation.scores?.reflectionQuality || 0}/10</strong></div>
+                    {/* Part C */}
+                    <div className="p-3 bg-purple-50/50 rounded-xl border border-purple-200 space-y-2">
+                      <div className="font-bold text-purple-900 flex justify-between">
+                        <span>Buku Log & Laporan:</span>
+                        <span>{reviewingEvaluation.logbookSubtotal}/20</span>
+                      </div>
+                      <div className="space-y-1 text-slate-600 text-[11px]">
+                        <div className="flex justify-between"><span>Ketelitian Logbook:</span> <strong>{reviewingEvaluation.scores?.logbookQuality || 0}/10</strong></div>
+                        <div className="flex justify-between"><span>Refleksi Mingguan:</span> <strong>{reviewingEvaluation.scores?.reflectionQuality || 0}/10</strong></div>
+                      </div>
                     </div>
                   </div>
-                </div>
+                )}
               </div>
 
               {/* Industry Trainer Feedback Display */}

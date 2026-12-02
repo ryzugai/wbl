@@ -1,5 +1,6 @@
 import { StudentEvaluation, User } from '../types';
-import { UTEM_PORTFOLIO_SCHEMES, UTEM_WEEKLY_ASSESSMENTS } from '../constants/utemWblRubrics';
+import { calculateUTeMGrade } from '../constants';
+import { UTEM_PORTFOLIO_SCHEMES, UTEM_WEEKLY_ASSESSMENTS, WeeklyAssessmentConfig, CourseAssessmentPart } from '../constants/utemWblRubrics';
 
 const UTEM_LOGO_RELATIVE_PATH = '/assets/aistudio/LogoJawiUTeM_blue-011_dbc33ed6.png';
 
@@ -174,7 +175,8 @@ const getDigitalSignaturePrintStyles = (): string => `
     .sig-hide-print,
     .sig-tools,
     .sig-empty-hint,
-    .sig-modal-backdrop {
+    .sig-modal-backdrop,
+    .sig-toast {
       display: none !important;
     }
     .sig-canvas-display.sig-just-saved {
@@ -182,16 +184,35 @@ const getDigitalSignaturePrintStyles = (): string => `
       box-shadow: none !important;
     }
   }
+  .sig-toast {
+    position: fixed;
+    bottom: 20px;
+    right: 20px;
+    background: #065f46;
+    color: #ffffff;
+    padding: 10px 16px;
+    border-radius: 10px;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    font-size: 12px;
+    font-weight: 700;
+    box-shadow: 0 12px 30px rgba(0, 0, 0, 0.25);
+    z-index: 100001;
+    display: none;
+  }
 `;
 
 const renderSignatureSlotHtml = (
   slotId: string,
   roleLabel: string,
-  initialDataUrl?: string
+  initialDataUrl?: string,
+  syncGroup?: string
 ): string => {
   const safeSrc = initialDataUrl && initialDataUrl.startsWith('data:image/') ? initialDataUrl : '';
+  const safeRole = roleLabel.replace(/'/g, "\\'");
+  const grp = syncGroup || '';
+  const syncSuffix = grp ? ' (Semua Minggu)' : '';
   return `
-    <div id="sig-slot-wrap-${slotId}" class="sig-digital-wrap">
+    <div id="sig-slot-wrap-${slotId}" class="sig-digital-wrap" data-sig-slot="${slotId}" data-sig-group="${grp}">
       <div id="sig-display-${slotId}" class="sig-canvas-display">
         <img
           id="sig-img-${slotId}"
@@ -209,13 +230,13 @@ const renderSignatureSlotHtml = (
         </span>
       </div>
       <div class="sig-tools sig-hide-print">
-        <button type="button" class="sig-tool-btn" onclick="window.__openSigModal('${slotId}', '${roleLabel.replace(/'/g, "\\'")}')">
-          ✍️ Lukis Sign Digital
+        <button type="button" class="sig-tool-btn" onclick="window.__openSigModal('${slotId}', '${safeRole}', '${grp}')">
+          ✍️ Lukis Sign${syncSuffix}
         </button>
         <button type="button" class="sig-tool-btn" onclick="document.getElementById('sig-file-${slotId}').click()">
-          📤 Upload Sign
+          📤 Upload Sign${syncSuffix}
         </button>
-        <button type="button" class="sig-tool-btn clear-btn" onclick="window.__clearSigSlot('${slotId}')">
+        <button type="button" class="sig-tool-btn clear-btn" onclick="window.__clearSigSlot('${slotId}', '${grp}')">
           Padam
         </button>
         <input
@@ -223,7 +244,7 @@ const renderSignatureSlotHtml = (
           id="sig-file-${slotId}"
           accept="image/png,image/jpeg,image/webp"
           style="display:none"
-          onchange="window.__uploadSigSlot('${slotId}', this)"
+          onchange="window.__uploadSigSlot('${slotId}', this, '${grp}')"
         />
       </div>
     </div>
@@ -231,10 +252,11 @@ const renderSignatureSlotHtml = (
 };
 
 const getDigitalSignaturePrintScript = (): string => `
+  <div id="sig-toast" class="sig-toast sig-hide-print"></div>
   <div id="sig-modal-backdrop" class="sig-modal-backdrop sig-hide-print" style="display:none;">
     <div id="sig-modal-card" class="sig-modal-card">
       <h4 id="sig-modal-title" class="sig-modal-title">Tandatangan Digital</h4>
-      <p class="sig-modal-sub">Lukis tandatangan anda di kanvas di bawah atau muat naik gambar tandatangan, kemudian tekan <strong>Simpan Tandatangan</strong>.</p>
+      <p id="sig-modal-sub" class="sig-modal-sub">Lukis tandatangan anda di kanvas di bawah atau muat naik gambar tandatangan, kemudian tekan <strong>Simpan Tandatangan</strong>.</p>
       <canvas id="sig-draw-canvas" class="sig-draw-pad" width="460" height="175"></canvas>
       <div id="sig-modal-error" class="sig-modal-error">
         Sila lukis tandatangan anda pada kanvas di atas dahulu, atau pilih "Upload Gambar" untuk memuat naik imej tandatangan.
@@ -255,15 +277,29 @@ const getDigitalSignaturePrintScript = (): string => `
   <script>
     (function() {
       var activeSlotId = null;
+      var activeSyncGroup = '';
       var drawing = false;
       var hasDrawn = false;
+      var toastTimer = null;
       var backdrop = document.getElementById('sig-modal-backdrop');
       var card = document.getElementById('sig-modal-card');
       var titleEl = document.getElementById('sig-modal-title');
+      var subEl = document.getElementById('sig-modal-sub');
       var errorEl = document.getElementById('sig-modal-error');
+      var toastEl = document.getElementById('sig-toast');
       var canvas = document.getElementById('sig-draw-canvas');
       var modalFileInput = document.getElementById('sig-modal-file');
       var ctx = canvas ? canvas.getContext('2d') : null;
+
+      function showToast(msg) {
+        if (!toastEl) return;
+        toastEl.textContent = msg;
+        toastEl.style.display = 'block';
+        if (toastTimer) clearTimeout(toastTimer);
+        toastTimer = setTimeout(function() {
+          toastEl.style.display = 'none';
+        }, 3200);
+      }
 
       function hideError() {
         if (errorEl) errorEl.style.display = 'none';
@@ -374,7 +410,7 @@ const getDigitalSignaturePrintScript = (): string => `
         }
       });
 
-      function setSlotSignature(slotId, dataUrl, highlightAndScroll) {
+      function setSingleSlotSignature(slotId, dataUrl, highlight, scrollIntoView) {
         var img = document.getElementById('sig-img-' + slotId);
         var empty = document.getElementById('sig-empty-' + slotId);
         var displayBox = document.getElementById('sig-display-' + slotId);
@@ -384,13 +420,13 @@ const getDigitalSignaturePrintScript = (): string => `
           img.src = dataUrl;
           img.style.display = 'block';
           empty.style.display = 'none';
-          if (highlightAndScroll && displayBox) {
+          if (highlight && displayBox) {
             displayBox.classList.add('sig-just-saved');
             setTimeout(function() {
               displayBox.classList.remove('sig-just-saved');
             }, 1800);
           }
-          if (highlightAndScroll && slotWrap && slotWrap.scrollIntoView) {
+          if (scrollIntoView && slotWrap && slotWrap.scrollIntoView) {
             try {
               slotWrap.scrollIntoView({ behavior: 'smooth', block: 'center' });
             } catch (err) {}
@@ -402,8 +438,33 @@ const getDigitalSignaturePrintScript = (): string => `
         }
       }
 
-      function processImageFile(file, targetSlotId, closeModalAfter) {
-        if (!file || !targetSlotId) return;
+      function applySignatureToTarget(slotId, syncGroup, dataUrl, highlightAndScroll) {
+        if (syncGroup) {
+          var wraps = document.querySelectorAll('[data-sig-group="' + syncGroup + '"]');
+          var count = 0;
+          var primarySlot = slotId;
+          for (var i = 0; i < wraps.length; i++) {
+            var sid = wraps[i].getAttribute('data-sig-slot');
+            if (!sid) continue;
+            if (!primarySlot) primarySlot = sid;
+            setSingleSlotSignature(sid, dataUrl, Boolean(dataUrl), sid === primarySlot && highlightAndScroll);
+            count++;
+          }
+          if (dataUrl && count > 1) {
+            showToast('✓ Tandatangan digital diterapkan secara automatik pada semua ' + count + ' ruangan penilaian!');
+          } else if (dataUrl) {
+            showToast('✓ Tandatangan digital berjaya diletakkan pada borang.');
+          }
+        } else if (slotId) {
+          setSingleSlotSignature(slotId, dataUrl, highlightAndScroll, highlightAndScroll);
+          if (dataUrl) {
+            showToast('✓ Tandatangan digital berjaya diletakkan pada borang.');
+          }
+        }
+      }
+
+      function processImageFile(file, targetSlotId, targetSyncGroup, closeModalAfter) {
+        if (!file || (!targetSlotId && !targetSyncGroup)) return;
         var reader = new FileReader();
         reader.onload = function() {
           var img = new Image();
@@ -423,7 +484,7 @@ const getDigitalSignaturePrintScript = (): string => `
               if (closeModalAfter) {
                 window.__closeSigModal();
               }
-              setSlotSignature(targetSlotId, dataUrl, true);
+              applySignatureToTarget(targetSlotId, targetSyncGroup, dataUrl, true);
             }
           };
           img.src = String(reader.result || '');
@@ -431,12 +492,20 @@ const getDigitalSignaturePrintScript = (): string => `
         reader.readAsDataURL(file);
       }
 
-      window.__openSigModal = function(slotId, label) {
-        activeSlotId = slotId;
+      window.__openSigModal = function(slotId, label, syncGroup) {
+        activeSlotId = slotId || '';
+        activeSyncGroup = syncGroup || '';
         drawing = false;
         hasDrawn = false;
         hideError();
-        if (titleEl) titleEl.textContent = 'Tandatangan Digital — ' + label;
+        if (titleEl) {
+          titleEl.textContent = 'Tandatangan Digital — ' + label;
+        }
+        if (subEl) {
+          subEl.innerHTML = activeSyncGroup
+            ? 'Lukis tandatangan anda sekali di bawah atau muat naik gambar sign. Selepas tekan <strong>Simpan Tandatangan</strong>, sign akan terus dipaparkan pada <strong>semua minggu penilaian</strong>.'
+            : 'Lukis tandatangan anda di kanvas di bawah atau muat naik gambar tandatangan, kemudian tekan <strong>Simpan Tandatangan</strong>.';
+        }
         if (ctx && canvas) ctx.clearRect(0, 0, canvas.width, canvas.height);
         if (backdrop) {
           backdrop.classList.add('open');
@@ -451,6 +520,7 @@ const getDigitalSignaturePrintScript = (): string => `
           backdrop.style.display = 'none';
         }
         activeSlotId = null;
+        activeSyncGroup = '';
       };
 
       window.__clearSigCanvas = function() {
@@ -466,10 +536,11 @@ const getDigitalSignaturePrintScript = (): string => `
           return;
         }
         var targetSlot = activeSlotId;
+        var targetGroup = activeSyncGroup;
         var dataUrl = canvas.toDataURL('image/png');
         window.__closeSigModal();
-        if (targetSlot) {
-          setSlotSignature(targetSlot, dataUrl, true);
+        if (targetSlot || targetGroup) {
+          applySignatureToTarget(targetSlot, targetGroup, dataUrl, true);
         }
       };
 
@@ -480,20 +551,21 @@ const getDigitalSignaturePrintScript = (): string => `
       window.__handleModalFileUpload = function(input) {
         var file = input && input.files && input.files[0];
         var targetSlot = activeSlotId;
-        if (file && targetSlot) {
-          processImageFile(file, targetSlot, true);
+        var targetGroup = activeSyncGroup;
+        if (file && (targetSlot || targetGroup)) {
+          processImageFile(file, targetSlot, targetGroup, true);
         }
         if (input) input.value = '';
       };
 
-      window.__clearSigSlot = function(slotId) {
-        setSlotSignature(slotId, '', false);
+      window.__clearSigSlot = function(slotId, syncGroup) {
+        applySignatureToTarget(slotId, syncGroup || '', '', false);
       };
 
-      window.__uploadSigSlot = function(slotId, input) {
+      window.__uploadSigSlot = function(slotId, input, syncGroup) {
         var file = input && input.files && input.files[0];
         if (file) {
-          processImageFile(file, slotId, false);
+          processImageFile(file, slotId, syncGroup || '', false);
         }
         if (input) input.value = '';
       };
@@ -1854,3 +1926,795 @@ export const generateWeeklyStudentAssessmentPrint = (
   printWindow.document.write(html);
   printWindow.document.close();
 };
+
+export const getSoftSkillsRubricPart = (courseCode: string): {
+  courseCode: string;
+  courseName: string;
+  part: CourseAssessmentPart;
+} => {
+  const normalizedCode = courseCode.includes('(i)') ? courseCode : `${courseCode}(i)`;
+  const scheme =
+    UTEM_PORTFOLIO_SCHEMES[courseCode] ||
+    UTEM_PORTFOLIO_SCHEMES[normalizedCode] ||
+    UTEM_PORTFOLIO_SCHEMES['BTMT 3273(i)'];
+
+  const matchedPart =
+    scheme.parts.find(
+      (p) =>
+        p.partTitle.toLowerCase().includes('kemahiran insaniah') ||
+        p.partTitle.toLowerCase().includes('soft skill') ||
+        p.partTitle.toLowerCase().includes('sahsiah')
+    ) ||
+    scheme.parts.find((p) => p.partCode === 'Bahagian B') ||
+    scheme.parts[0];
+
+  return {
+    courseCode: scheme.courseCode || courseCode,
+    courseName: scheme.courseName || courseCode,
+    part: matchedPart
+  };
+};
+
+export interface MultiWeekPrintParams {
+  student: {
+    studentId: string;
+    studentName: string;
+    studentMatric: string;
+    studentProgram: string;
+    companyName: string;
+  };
+  course: {
+    courseCode: string;
+    courseName: string;
+    jiWeightPercent: number;
+    lecturerName: string;
+    lecturerStaffId?: string;
+  };
+  trainer: {
+    trainerName: string;
+    trainerPosition?: string;
+    trainerCompany?: string;
+  };
+  weekConfigs: WeeklyAssessmentConfig[];
+  evaluationsByWeek: Record<number, StudentEvaluation | undefined>;
+  initialTrainerSignature?: string;
+  initialLecturerSignature?: string;
+  language?: 'ms' | 'en';
+}
+
+export const generateMultiWeekAssessmentPrint = (params: MultiWeekPrintParams) => {
+  const {
+    student,
+    course,
+    trainer,
+    weekConfigs,
+    evaluationsByWeek,
+    initialTrainerSignature,
+    initialLecturerSignature,
+    language = 'ms'
+  } = params;
+
+  const printWindow = window.open('', '_blank');
+  if (!printWindow) {
+    alert(
+      language === 'ms'
+        ? 'Tetingkap pop-up telah disekat. Sila benarkan pop-up pada pelayar web anda.'
+        : 'Pop-up blocked. Please allow pop-ups for this site.'
+    );
+    return;
+  }
+
+  const utemLogoUrl = getUtemLogoUrl();
+  const originHref = getOriginHref();
+  const totalWeeks = weekConfigs.length;
+
+  // Resolve initial trainer/lecturer signature from any evaluated week or fallback
+  const resolvedTrainerSig =
+    initialTrainerSignature ||
+    weekConfigs.map((w) => evaluationsByWeek[w.week]?.trainerSignature).find(Boolean);
+  const resolvedLecturerSig =
+    initialLecturerSignature ||
+    weekConfigs.map((w) => evaluationsByWeek[w.week]?.lecturerSignature).find(Boolean);
+
+  let evaluatedWeeksCount = 0;
+  let totalRawMarks = 0;
+
+  const summaryRowsHtml = weekConfigs
+    .map((wc) => {
+      const ev = evaluationsByWeek[wc.week];
+      const hasScore = Boolean(ev && ev.weeklyScores);
+      const a1 = ev?.weeklyScores?.area1 ?? 0;
+      const a2 = ev?.weeklyScores?.area2 ?? 0;
+      const a3 = ev?.weeklyScores?.area3 ?? 0;
+      const wkTotal = hasScore ? (ev?.weeklyScores?.total ?? a1 + a2 + a3) : 0;
+      const wkPct = hasScore ? Math.round((wkTotal / 12) * 100) : 0;
+      const wkGrade = hasScore ? calculateUTeMGrade(wkPct).grade : '-';
+
+      if (hasScore) {
+        evaluatedWeeksCount++;
+        totalRawMarks += wkTotal;
+      }
+
+      const statusBadge =
+        ev?.status === 'verified_by_lecturer'
+          ? '<span style="color:#065f46;font-weight:bold;">Disahkan Pensyarah</span>'
+          : ev?.status === 'submitted_by_trainer'
+          ? '<span style="color:#1d4ed8;font-weight:bold;">Dihantar JI</span>'
+          : hasScore
+          ? '<span style="color:#b45309;font-weight:bold;">Draf</span>'
+          : '<span style="color:#94a3b8;font-style:italic;">Belum Dinilai</span>';
+
+      return `
+        <tr>
+          <td style="text-align:center;font-weight:bold;">Minggu ${wc.week}</td>
+          <td style="font-size:8pt;">
+            <strong>${wc.taskTitle}</strong>
+            <div style="color:#64748b;font-size:7.5pt;">${wc.startDate || '-'} hingga ${wc.endDate || '-'}</div>
+          </td>
+          <td style="text-align:center;">${hasScore ? `${a1}/4` : '-'}</td>
+          <td style="text-align:center;">${hasScore ? `${a2}/4` : '-'}</td>
+          <td style="text-align:center;">${hasScore ? `${a3}/4` : '-'}</td>
+          <td style="text-align:center;font-weight:bold;color:#1e3a8a;">${hasScore ? `${wkTotal}/12 (${wkPct}%)` : '-'}</td>
+          <td style="text-align:center;font-weight:bold;color:#065f46;">${wkGrade}</td>
+          <td style="text-align:center;font-size:8pt;">${statusBadge}</td>
+        </tr>
+      `;
+    })
+    .join('');
+
+  const maxCourseMarks = totalWeeks * 12;
+  const avgRaw = evaluatedWeeksCount > 0 ? totalRawMarks / evaluatedWeeksCount : 0;
+  const overallPercent = evaluatedWeeksCount > 0 ? Math.round((avgRaw / 12) * 100) : 0;
+  const overallGrade = evaluatedWeeksCount > 0 ? calculateUTeMGrade(overallPercent) : { grade: '-', status: 'Belum Dinilai', pointer: 0 };
+  const jiWeightedMark =
+    evaluatedWeeksCount > 0
+      ? ((totalRawMarks / (evaluatedWeeksCount * 12)) * course.jiWeightPercent).toFixed(1)
+      : '0.0';
+
+  const sectorLabels: Record<string, string> = {
+    perkhidmatan: '🏢 Perkhidmatan (Services / IT / Agensi / Perbankan)',
+    pembarangan: '🏪 Pembarangan (Merchandising / Runcit / FMCG / Stor)',
+    perdagangan: '💼 Perdagangan & Pengedaran (Trade / Commerce / Logistik)',
+    pembuatan: '🏭 Pembuatan & Kejuruteraan (Manufacturing / Production)',
+    universal: '🌐 Universal (Semua Sektor Industri)'
+  };
+
+  const scoreBandHtml = (score?: number) => {
+    if (!score) return '<span style="color:#94a3b8;font-style:italic;">Belum Dinilai</span>';
+    if (score === 4) return '<span style="color:#065f46;font-weight:bold;">Cemerlang (Skor 4)</span>';
+    if (score === 3) return '<span style="color:#1e40af;font-weight:bold;">Baik (Skor 3)</span>';
+    if (score === 2) return '<span style="color:#92400e;font-weight:bold;">Sederhana (Skor 2)</span>';
+    return '<span style="color:#991b1b;font-weight:bold;">Lemah (Skor 1)</span>';
+  };
+
+  const weeklyPagesHtml = weekConfigs
+    .map((wc) => {
+      const ev = evaluationsByWeek[wc.week];
+      const hasScore = Boolean(ev && ev.weeklyScores);
+      const a1 = hasScore ? ev?.weeklyScores?.area1 : undefined;
+      const a2 = hasScore ? ev?.weeklyScores?.area2 : undefined;
+      const a3 = hasScore ? ev?.weeklyScores?.area3 : undefined;
+      const wkTotal = hasScore ? (ev?.weeklyScores?.total ?? (a1 || 0) + (a2 || 0) + (a3 || 0)) : 0;
+      const wkPct = hasScore ? Math.round((wkTotal / 12) * 100) : 0;
+      const activeSector = ev?.industrySector || 'universal';
+      const sectorLabel = sectorLabels[activeSector] || sectorLabels.universal;
+      const matchedSectorGuide =
+        wc.sectorGuides?.find((s) => s.sector === activeSector) || wc.sectorGuides?.[0];
+
+      return `
+        <div class="week-page">
+          <div class="header">
+            <div style="width: 140px;">
+              <img src="${utemLogoUrl}" alt="Logo Rasmi UTeM" class="header-logo" />
+            </div>
+            <div class="title-box">
+              <div class="univ">UNIVERSITI TEKNIKAL MALAYSIA MELAKA (UTeM)</div>
+              <div class="faculty">FAKULTI PENGURUSAN TEKNOLOGI DAN TEKNOUSAHAWANAN (FPTT)</div>
+              <div class="doc-title">BORANG PENTAKSIRAN HASIL KERJA MINGGUAN OLEH JURULATIH INDUSTRI (JI)</div>
+              <div style="font-size: 8.5pt; color: #475569; margin-top: 2px;">
+                PROGRAM SARJANA MUDA 2u2i WORK-BASED LEARNING (WBL) • MINGGU ${wc.week} DARIPADA ${totalWeeks}
+              </div>
+            </div>
+            <div style="width: 85px; text-align: right; font-size: 7.5pt; color: #64748b;">
+              <strong>FPTT-WBL</strong><br/>
+              Minggu ${wc.week}/${totalWeeks}
+            </div>
+          </div>
+
+          <div class="meta-grid">
+            <div class="meta-card">
+              <div class="meta-card-title">MAKLUMAT PELAJAR & PENEMPATAN</div>
+              <div><strong>Nama Pelajar:</strong> ${student.studentName}</div>
+              <div><strong>No. Matrik:</strong> ${student.studentMatric}</div>
+              <div><strong>Program:</strong> ${student.studentProgram || 'SARJANA MUDA TEKNOUSAHAWANAN (BTEC)'}</div>
+              <div><strong>Syarikat Penempatan:</strong> ${student.companyName}</div>
+            </div>
+            <div class="meta-card">
+              <div class="meta-card-title">MAKLUMAT KURSUS & MINGGU PENTAKSIRAN</div>
+              <div><strong>Kursus:</strong> ${course.courseCode} - ${course.courseName}</div>
+              <div><strong>Sektor Firma:</strong> <span style="background:#e0f2fe;color:#0369a1;padding:1px 6px;border-radius:4px;font-weight:bold;">${sectorLabel}</span></div>
+              <div><strong>Minggu Pentaksiran:</strong> <span style="background:#fef08a;padding:1px 6px;border-radius:4px;font-weight:bold;">Minggu ${wc.week}</span></div>
+              <div><strong>Tempoh Tarikh:</strong> ${wc.startDate || '-'} hingga ${wc.endDate || '-'}</div>
+              <div><strong>Jurulatih Penilai (JI):</strong> ${ev?.trainerName || trainer.trainerName} (${ev?.trainerPosition || trainer.trainerPosition || 'Jurulatih Industri'})</div>
+            </div>
+          </div>
+
+          <div class="task-box">
+            <div style="font-weight: bold; color: #1e40af; font-size: 9.5pt;">
+              ${ev?.weeklyTaskTitle || wc.taskTitle}
+            </div>
+            ${wc.cloStatement ? `<div style="font-size: 8pt; color: #3b82f6; margin-top: 2px; font-weight: 600;">${wc.cloStatement}</div>` : ''}
+            ${matchedSectorGuide ? `
+              <div style="margin-top: 6px; padding: 6px 8px; background: #ffffff; border: 1px solid #bfdbfe; border-radius: 4px; font-size: 8pt; color: #1e3a8a;">
+                <strong>Aplikasi Sektor Firma:</strong> ${matchedSectorGuide.applicationGuide}
+              </div>
+            ` : ''}
+            ${wc.taskHighlights && wc.taskHighlights.length > 0 ? `
+              <ul style="margin: 6px 0 0 16px; padding: 0; font-size: 8pt; color: #334155;">
+                ${wc.taskHighlights.map((h) => `<li>${h}</li>`).join('')}
+              </ul>
+            ` : ''}
+          </div>
+
+          <table class="rubric-table">
+            <thead>
+              <tr>
+                <th style="width: 45px; text-align: center;">No.</th>
+                <th>Bidang Pentaksiran Mingguan (Assessment Areas)</th>
+                <th style="width: 135px; text-align: center;">Rubrik Prestasi</th>
+                <th style="width: 85px; text-align: center;">Skor (Maks: 4)</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td style="text-align: center; font-weight: bold;">1</td>
+                <td>
+                  <strong>${wc.areas?.[0]?.title || 'Penguasaan konsep dan metodologi kerja industri'}</strong>
+                  ${matchedSectorGuide?.areaInterpretations?.area1 ? `
+                    <div style="font-size: 7.5pt; color: #475569; margin-top: 3px; background: #f8fafc; padding: 2px 6px; border-left: 2px solid #3b82f6;">
+                      <em>Fokus Sektor: ${matchedSectorGuide.areaInterpretations.area1}</em>
+                    </div>
+                  ` : ''}
+                </td>
+                <td style="text-align: center; font-size: 8pt;">${scoreBandHtml(a1)}</td>
+                <td style="text-align: center; font-weight: bold; font-size: 11pt;">${hasScore ? `${a1} / 4` : '- / 4'}</td>
+              </tr>
+              <tr>
+                <td style="text-align: center; font-weight: bold;">2</td>
+                <td>
+                  <strong>${wc.areas?.[1]?.title || 'Kualiti hasil kerja, ketepatan analisis dan pematuhan SOP'}</strong>
+                  ${matchedSectorGuide?.areaInterpretations?.area2 ? `
+                    <div style="font-size: 7.5pt; color: #475569; margin-top: 3px; background: #f8fafc; padding: 2px 6px; border-left: 2px solid #3b82f6;">
+                      <em>Fokus Sektor: ${matchedSectorGuide.areaInterpretations.area2}</em>
+                    </div>
+                  ` : ''}
+                </td>
+                <td style="text-align: center; font-size: 8pt;">${scoreBandHtml(a2)}</td>
+                <td style="text-align: center; font-weight: bold; font-size: 11pt;">${hasScore ? `${a2} / 4` : '- / 4'}</td>
+              </tr>
+              <tr>
+                <td style="text-align: center; font-weight: bold;">3</td>
+                <td>
+                  <strong>${wc.areas?.[2]?.title || 'Etika profesionalisme, inisiatif kendiri dan buku log'}</strong>
+                  ${matchedSectorGuide?.areaInterpretations?.area3 ? `
+                    <div style="font-size: 7.5pt; color: #475569; margin-top: 3px; background: #f8fafc; padding: 2px 6px; border-left: 2px solid #3b82f6;">
+                      <em>Fokus Sektor: ${matchedSectorGuide.areaInterpretations.area3}</em>
+                    </div>
+                  ` : ''}
+                </td>
+                <td style="text-align: center; font-size: 8pt;">${scoreBandHtml(a3)}</td>
+                <td style="text-align: center; font-weight: bold; font-size: 11pt;">${hasScore ? `${a3} / 4` : '- / 4'}</td>
+              </tr>
+              <tr style="background: #f8fafc; font-weight: bold;">
+                <td colspan="3" style="text-align: right; padding-right: 12px; font-size: 9pt;">
+                  JUMLAH MARKAH MINGGU ${wc.week} (MAKSIMUM: 12 MARKAH):
+                </td>
+                <td style="text-align: center; font-size: 11.5pt; color: #1e3a8a; background: #e0f2fe;">
+                  ${hasScore ? `${wkTotal} / 12 (${wkPct}%)` : 'Belum Dinilai'}
+                </td>
+              </tr>
+            </tbody>
+          </table>
+
+          <div style="border: 1px solid #cbd5e1; border-radius: 4px; padding: 9px 10px; margin-bottom: 12px; background: #fafafa;">
+            <div style="font-weight: bold; color: #1e3a8a; margin-bottom: 4px; font-size: 8.5pt;">
+              ULASAN & BIMBINGAN JURULATIH INDUSTRI (JI) — MINGGU ${wc.week}:
+            </div>
+            <div style="font-style: italic; color: #334155; font-size: 8.5pt; min-height: 30px;">
+              ${ev?.trainerComments ? `"${ev.trainerComments}"` : 'Tiada ulasan direkodkan bagi minggu ini.'}
+            </div>
+            ${ev?.trainerRecommendation ? `
+              <div style="font-size: 8pt; color: #065f46; margin-top: 5px; font-weight: 600;">
+                Cadangan / Syor: ${ev.trainerRecommendation}
+              </div>
+            ` : ''}
+          </div>
+
+          <div class="sign-grid">
+            <div class="sign-box">
+              <div style="font-weight: bold; color: #1e3a8a; border-bottom: 1px solid #e2e8f0; padding-bottom: 4px; margin-bottom: 4px;">
+                Tandatangan Jurulatih Industri (JI) — Minggu ${wc.week}:
+              </div>
+              ${renderSignatureSlotHtml(`multi-trainer-w${wc.week}`, 'Jurulatih Industri', ev?.trainerSignature || resolvedTrainerSig, 'trainer')}
+              <div>Nama: <strong>${ev?.trainerName || trainer.trainerName}</strong></div>
+              <div>Jawatan: ${ev?.trainerPosition || trainer.trainerPosition || 'Jurulatih Industri'}</div>
+              <div>Tarikh: ${ev?.submittedAt ? new Date(ev.submittedAt).toLocaleDateString('ms-MY') : new Date().toLocaleDateString('ms-MY')}</div>
+            </div>
+            <div class="sign-box">
+              <div style="font-weight: bold; color: #1e3a8a; border-bottom: 1px solid #e2e8f0; padding-bottom: 4px; margin-bottom: 4px;">
+                Pengesahan Pensyarah Kursus (TPF) — Minggu ${wc.week}:
+              </div>
+              ${renderSignatureSlotHtml(`multi-lecturer-w${wc.week}`, 'Pensyarah Kursus', ev?.lecturerSignature || resolvedLecturerSig, 'lecturer')}
+              <div>Nama: <strong>${ev?.verifiedByLecturerName || course.lecturerName || 'Pensyarah Kursus FPTT'}</strong></div>
+              <div>Fakulti: FPTT, Universiti Teknikal Malaysia Melaka</div>
+              <div>Status: <span style="color: #065f46; font-weight: bold;">${ev?.status === 'verified_by_lecturer' ? 'Disahkan' : hasScore ? 'Menunggu Pengesahan' : 'Belum Dinilai'}</span></div>
+            </div>
+          </div>
+
+          <div class="page-footer">
+            <div>Borang Rasmi Pentaksiran Mingguan (Minggu ${wc.week}/${totalWeeks}) • ${course.courseCode} • FPTT UTeM</div>
+            <div>Pelajar: ${student.studentName} (${student.studentMatric})</div>
+          </div>
+        </div>
+      `;
+    })
+    .join('');
+
+  const html = `
+    <!DOCTYPE html>
+    <html lang="ms">
+    <head>
+      <meta charset="UTF-8">
+      <base href="${originHref}">
+      <title>Borang Pentaksiran ${totalWeeks} Minggu - ${student.studentName} (${course.courseCode})</title>
+      <style>
+        ${getDigitalSignaturePrintStyles()}
+        @page { size: A4 portrait; margin: 11mm 14mm; }
+        body { font-family: 'Times New Roman', Times, serif; font-size: 9.5pt; color: #0f172a; margin: 0; padding: 14px; background: #f1f5f9; }
+        .top-toolbar {
+          position: sticky;
+          top: 0;
+          z-index: 1000;
+          background: linear-gradient(90deg, #0f172a, #1e3a8a);
+          color: #ffffff;
+          padding: 10px 16px;
+          border-radius: 10px;
+          margin: 0 auto 14px auto;
+          max-width: 210mm;
+          display: flex;
+          flex-wrap: wrap;
+          justify-content: space-between;
+          align-items: center;
+          gap: 10px;
+          font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+          box-shadow: 0 4px 16px rgba(15, 23, 42, 0.25);
+        }
+        .toolbar-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+        .tb-btn {
+          border: none;
+          border-radius: 6px;
+          padding: 7px 11px;
+          font-size: 11px;
+          font-weight: 800;
+          cursor: pointer;
+        }
+        .tb-btn-sign-ji { background: #38bdf8; color: #0f172a; }
+        .tb-btn-upload-ji { background: #e0f2fe; color: #0c4a6e; }
+        .tb-btn-sign-lec { background: #34d399; color: #064e3b; }
+        .tb-btn-print { background: #f59e0b; color: #111827; padding: 7px 14px; }
+        .doc-sheet, .week-page {
+          background: #ffffff;
+          max-width: 210mm;
+          margin: 0 auto 16px auto;
+          padding: 16px 20px;
+          border-radius: 6px;
+          box-shadow: 0 2px 10px rgba(0, 0, 0, 0.08);
+          box-sizing: border-box;
+        }
+        .week-page { page-break-before: always; }
+        .header { border-bottom: 2px solid #1e3a8a; padding-bottom: 8px; margin-bottom: 12px; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+        .header-logo { width: 136px; max-width: 136px; height: auto; object-fit: contain; display: block; }
+        .title-box { text-align: center; flex: 1; }
+        .univ { font-size: 11pt; font-weight: bold; color: #1e3a8a; margin: 0; text-transform: uppercase; }
+        .faculty { font-size: 9pt; font-weight: bold; color: #334155; margin: 2px 0 0; }
+        .doc-title { font-size: 10.5pt; font-weight: bold; color: #0f172a; margin: 4px 0 0; text-transform: uppercase; }
+        .meta-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 12px; font-size: 8.5pt; }
+        .meta-card { border: 1px solid #cbd5e1; border-radius: 4px; padding: 8px; background: #f8fafc; }
+        .meta-card-title { font-weight: bold; border-bottom: 1px solid #cbd5e1; padding-bottom: 3px; margin-bottom: 4px; color: #1e3a8a; }
+        .kpi-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 12px; }
+        .kpi-card { border: 1px solid #bfdbfe; background: #eff6ff; border-radius: 6px; padding: 8px 10px; text-align: center; }
+        .kpi-label { font-size: 7.5pt; color: #475569; text-transform: uppercase; font-weight: bold; }
+        .kpi-val { font-size: 12pt; font-weight: bold; color: #1e3a8a; margin-top: 2px; }
+        .task-box { background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 6px; padding: 9px 10px; margin-bottom: 12px; }
+        table.rubric-table { width: 100%; border-collapse: collapse; margin-bottom: 12px; font-size: 8.5pt; }
+        table.rubric-table th, table.rubric-table td { border: 1px solid #cbd5e1; padding: 5px 7px; }
+        table.rubric-table th { background: #1e3a8a; color: white; }
+        .sign-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; margin-top: 14px; page-break-inside: avoid; }
+        .sign-box { border: 1px solid #cbd5e1; border-radius: 6px; padding: 9px 12px; font-size: 8.5pt; }
+        .page-footer { margin-top: 16px; border-top: 1px solid #cbd5e1; padding-top: 5px; font-size: 7.5pt; color: #64748b; display: flex; justify-content: space-between; }
+        @media print {
+          body { padding: 0; background: #ffffff; }
+          .top-toolbar { display: none !important; }
+          .doc-sheet, .week-page {
+            box-shadow: none;
+            border-radius: 0;
+            margin: 0;
+            padding: 0;
+            max-width: none;
+          }
+        }
+      </style>
+    </head>
+    <body>
+      <div class="top-toolbar sig-hide-print">
+        <div>
+          <div style="font-weight:800;font-size:13px;">Borang Pentaksiran ${totalWeeks} Minggu • ${course.courseCode}</div>
+          <div style="font-size:11px;color:#bfdbfe;">Sign sekali di sini untuk terap tandatangan secara automatik ke semua ${totalWeeks} minggu penilaian.</div>
+        </div>
+        <div class="toolbar-actions">
+          <button type="button" class="tb-btn tb-btn-sign-ji" onclick="window.__openSigModal('multi-trainer-summary', 'Jurulatih Industri (Semua ${totalWeeks} Minggu)', 'trainer')">
+            ✍️ Sign Sekali JI (${totalWeeks} Minggu)
+          </button>
+          <button type="button" class="tb-btn tb-btn-upload-ji" onclick="document.getElementById('sig-file-multi-trainer-summary').click()">
+            📤 Upload Sign JI
+          </button>
+          <button type="button" class="tb-btn tb-btn-sign-lec" onclick="window.__openSigModal('multi-lecturer-summary', 'Pensyarah Kursus (Semua ${totalWeeks} Minggu)', 'lecturer')">
+            ✍️ Sign Sekali Pensyarah
+          </button>
+          <button type="button" class="tb-btn tb-btn-print" onclick="window.print()">
+            🖨️ Cetak / Simpan PDF
+          </button>
+        </div>
+      </div>
+
+      <!-- PAGE 1: RINGKASAN KEPUTUSAN 5 MINGGU -->
+      <div class="doc-sheet">
+        <div class="header">
+          <div style="width: 140px;">
+            <img src="${utemLogoUrl}" alt="Logo Rasmi UTeM" class="header-logo" />
+          </div>
+          <div class="title-box">
+            <div class="univ">UNIVERSITI TEKNIKAL MALAYSIA MELAKA (UTeM)</div>
+            <div class="faculty">FAKULTI PENGURUSAN TEKNOLOGI DAN TEKNOUSAHAWANAN (FPTT)</div>
+            <div class="doc-title">RINGKASAN KEPUTUSAN PENTAKSIRAN ${totalWeeks} MINGGU JURULATIH INDUSTRI</div>
+            <div style="font-size: 8.5pt; color: #475569; margin-top: 2px;">
+              PROGRAM SARJANA MUDA 2u2i WORK-BASED LEARNING (WBL) • SESI AKADEMIK 2026/2027
+            </div>
+          </div>
+          <div style="width: 85px; text-align: right; font-size: 7.5pt; color: #64748b;">
+            <strong>FPTT-WBL</strong><br/>
+            ${totalWeeks} Minggu
+          </div>
+        </div>
+
+        <div class="meta-grid">
+          <div class="meta-card">
+            <div class="meta-card-title">MAKLUMAT PELAJAR & SYARIKAT</div>
+            <div><strong>Nama Pelajar:</strong> ${student.studentName}</div>
+            <div><strong>No. Matrik:</strong> ${student.studentMatric}</div>
+            <div><strong>Program:</strong> ${student.studentProgram || 'SARJANA MUDA TEKNOUSAHAWANAN (BTEC)'}</div>
+            <div><strong>Syarikat Penempatan:</strong> ${student.companyName}</div>
+          </div>
+          <div class="meta-card">
+            <div class="meta-card-title">MAKLUMAT KURSUS & PENILAI</div>
+            <div><strong>Kursus:</strong> ${course.courseCode} - ${course.courseName}</div>
+            <div><strong>Jurulatih Industri (JI):</strong> ${trainer.trainerName} (${trainer.trainerPosition || 'Jurulatih Industri'})</div>
+            <div><strong>Pensyarah Kursus:</strong> ${course.lecturerName} ${course.lecturerStaffId ? `(${course.lecturerStaffId})` : ''}</div>
+            <div><strong>Tarikh Cetakan:</strong> ${new Date().toLocaleDateString('ms-MY', { dateStyle: 'long' })}</div>
+          </div>
+        </div>
+
+        <div class="kpi-grid">
+          <div class="kpi-card">
+            <div class="kpi-label">Minggu Dinilai</div>
+            <div class="kpi-val">${evaluatedWeeksCount} / ${totalWeeks}</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">Jumlah Markah</div>
+            <div class="kpi-val">${totalRawMarks} / ${maxCourseMarks}</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">Purata & Gred UTeM</div>
+            <div class="kpi-val">${overallPercent}% (${overallGrade.grade})</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">Sumbangan JI (${course.jiWeightPercent}%)</div>
+            <div class="kpi-val">${jiWeightedMark} / ${course.jiWeightPercent}%</div>
+          </div>
+        </div>
+
+        <table class="rubric-table">
+          <thead>
+            <tr>
+              <th style="width: 68px; text-align: center;">Minggu</th>
+              <th>Tugasan Mingguan & Tempoh Tarikh</th>
+              <th style="width: 52px; text-align: center;">B1</th>
+              <th style="width: 52px; text-align: center;">B2</th>
+              <th style="width: 52px; text-align: center;">B3</th>
+              <th style="width: 92px; text-align: center;">Markah</th>
+              <th style="width: 44px; text-align: center;">Gred</th>
+              <th style="width: 95px; text-align: center;">Status</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${summaryRowsHtml}
+          </tbody>
+        </table>
+
+        <div class="sign-grid">
+          <div class="sign-box">
+            <div style="font-weight: bold; color: #1e3a8a; border-bottom: 1px solid #e2e8f0; padding-bottom: 4px; margin-bottom: 4px;">
+              Perakuan & Tandatangan Jurulatih Industri (JI):
+            </div>
+            ${renderSignatureSlotHtml('multi-trainer-summary', 'Jurulatih Industri', resolvedTrainerSig, 'trainer')}
+            <div>Nama: <strong>${trainer.trainerName}</strong></div>
+            <div>Jawatan: ${trainer.trainerPosition || 'Jurulatih Industri'}</div>
+            <div>Syarikat: ${trainer.trainerCompany || student.companyName}</div>
+            <div>Tarikh: ${new Date().toLocaleDateString('ms-MY')}</div>
+          </div>
+          <div class="sign-box">
+            <div style="font-weight: bold; color: #1e3a8a; border-bottom: 1px solid #e2e8f0; padding-bottom: 4px; margin-bottom: 4px;">
+              Pengesahan Pensyarah Kursus (TPF / UTeM):
+            </div>
+            ${renderSignatureSlotHtml('multi-lecturer-summary', 'Pensyarah Kursus', resolvedLecturerSig, 'lecturer')}
+            <div>Nama: <strong>${course.lecturerName || 'Pensyarah Kursus FPTT'}</strong></div>
+            <div>Fakulti: FPTT, Universiti Teknikal Malaysia Melaka</div>
+            <div>Tarikh: ${new Date().toLocaleDateString('ms-MY')}</div>
+          </div>
+        </div>
+
+        <div class="page-footer">
+          <div>Ringkasan Keputusan Pentaksiran ${totalWeeks} Minggu • ${course.courseCode} • FPTT UTeM</div>
+          <div>Dicetak melalui Sistem Pengurusan WBL FPTT • ${new Date().toLocaleString('ms-MY')}</div>
+        </div>
+      </div>
+
+      <!-- PAGES 2+: BORANG TERPERINCI SETIAP MINGGU -->
+      ${weeklyPagesHtml}
+
+      ${getDigitalSignaturePrintScript()}
+    </body>
+    </html>
+  `;
+
+  printWindow.document.open();
+  printWindow.document.write(html);
+  printWindow.document.close();
+};
+
+export const generateSoftSkillsAssessmentPrint = (
+  evaluation: StudentEvaluation,
+  language: 'ms' | 'en' = 'ms'
+) => {
+  const printWindow = window.open('', '_blank');
+  if (!printWindow) {
+    alert(
+      language === 'ms'
+        ? 'Tetingkap pop-up telah disekat. Sila benarkan pop-up pada pelayar web anda.'
+        : 'Pop-up blocked. Please allow pop-ups for this site.'
+    );
+    return;
+  }
+
+  const utemLogoUrl = getUtemLogoUrl();
+  const originHref = getOriginHref();
+  const { part } = getSoftSkillsRubricPart(evaluation.courseCode);
+  const criteria = part?.criteria || [];
+  const rubricScores = evaluation.rubricScores || {};
+  const maxMarks = evaluation.softSkillsMaxMarks || criteria.reduce((sum, c) => sum + (c.maxScore || 4), 0) || 24;
+  const weightPercent = evaluation.softSkillsWeightPercent || part?.weightagePercent || 20;
+
+  const hasAnyScore = Object.keys(rubricScores).length > 0;
+  const rawTotal = criteria.reduce((sum, c) => sum + (Number(rubricScores[c.id]) || 0), 0);
+  const percentage = hasAnyScore && maxMarks > 0 ? Math.round((rawTotal / maxMarks) * 100) : 0;
+  const weightedMark = hasAnyScore && maxMarks > 0 ? ((rawTotal / maxMarks) * weightPercent).toFixed(1) : '0.0';
+  const gradeObj = hasAnyScore ? calculateUTeMGrade(percentage) : { grade: '-', status: 'Belum Dinilai', pointer: 0 };
+
+  const bandBadge = (score?: number) => {
+    if (!score) return '<span style="color:#94a3b8;font-style:italic;">Belum Dinilai</span>';
+    if (score === 4) return '<span style="color:#065f46;font-weight:bold;">Cemerlang (Skor 4)</span>';
+    if (score === 3) return '<span style="color:#1e40af;font-weight:bold;">Baik (Skor 3)</span>';
+    if (score === 2) return '<span style="color:#92400e;font-weight:bold;">Sederhana (Skor 2)</span>';
+    return '<span style="color:#991b1b;font-weight:bold;">Lemah (Skor 1)</span>';
+  };
+
+  const rowsHtml = criteria
+    .map((c, idx) => {
+      const sc = Number(rubricScores[c.id]) || 0;
+      const descriptor = sc >= 1 && sc <= 4 ? c.levels[sc as 1 | 2 | 3 | 4] : '';
+      return `
+        <tr>
+          <td style="text-align:center;font-weight:bold;vertical-align:top;">${idx + 1}</td>
+          <td style="vertical-align:top;">
+            <strong>${c.title}</strong>
+            ${descriptor ? `
+              <div style="font-size:7.5pt;color:#475569;margin-top:3px;background:#f8fafc;padding:3px 6px;border-left:2px solid #2563eb;">
+                <em>Tahap Dicapai (Skor ${sc}): ${descriptor}</em>
+              </div>
+            ` : `
+              <div style="font-size:7.5pt;color:#64748b;margin-top:2px;">
+                Skala: 1 (Lemah) • 2 (Sederhana) • 3 (Baik) • 4 (Cemerlang)
+              </div>
+            `}
+          </td>
+          <td style="text-align:center;font-size:8pt;vertical-align:middle;">${bandBadge(sc || undefined)}</td>
+          <td style="text-align:center;font-weight:bold;font-size:11pt;vertical-align:middle;">${sc ? `${sc} / ${c.maxScore || 4}` : `- / ${c.maxScore || 4}`}</td>
+        </tr>
+      `;
+    })
+    .join('');
+
+  const html = `
+    <!DOCTYPE html>
+    <html lang="ms">
+    <head>
+      <meta charset="UTF-8">
+      <base href="${originHref}">
+      <title>Borang Penilaian Soft Skills - ${evaluation.studentName} (${evaluation.courseCode})</title>
+      <style>
+        ${getDigitalSignaturePrintStyles()}
+        @page { size: A4 portrait; margin: 12mm 15mm; }
+        body { font-family: 'Times New Roman', Times, serif; font-size: 9.5pt; color: #0f172a; margin: 0; padding: 15px; }
+        .no-print { background: #1e3a8a; color: white; padding: 8px 16px; display: flex; justify-content: space-between; align-items: center; font-family: sans-serif; font-size: 11px; margin-bottom: 15px; border-radius: 6px; }
+        .btn-print { background: #f59e0b; color: #111827; border: none; padding: 6px 14px; border-radius: 4px; font-weight: bold; cursor: pointer; }
+        .header { border-bottom: 2px solid #1e3a8a; padding-bottom: 8px; margin-bottom: 12px; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+        .header-logo { width: 136px; max-width: 136px; height: auto; object-fit: contain; display: block; }
+        .title-box { text-align: center; flex: 1; }
+        .univ { font-size: 11pt; font-weight: bold; color: #1e3a8a; margin: 0; text-transform: uppercase; }
+        .faculty { font-size: 9pt; font-weight: bold; color: #334155; margin: 2px 0 0; }
+        .doc-title { font-size: 10.5pt; font-weight: bold; color: #0f172a; margin: 4px 0 0; text-transform: uppercase; }
+        .meta-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 12px; font-size: 8.5pt; }
+        .meta-card { border: 1px solid #cbd5e1; border-radius: 4px; padding: 8px; background: #f8fafc; }
+        .desc-box { background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 6px; padding: 9px 10px; margin-bottom: 12px; font-size: 8.5pt; }
+        table.rubric-table { width: 100%; border-collapse: collapse; margin-bottom: 14px; font-size: 8.5pt; }
+        table.rubric-table th, table.rubric-table td { border: 1px solid #cbd5e1; padding: 6px 8px; }
+        table.rubric-table th { background: #1e3a8a; color: white; }
+        .sign-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; margin-top: 18px; page-break-inside: avoid; }
+        .sign-box { border: 1px solid #cbd5e1; border-radius: 6px; padding: 10px 12px; font-size: 8.5pt; }
+        @media print { .no-print { display: none !important; } body { padding: 0; } }
+      </style>
+    </head>
+    <body>
+      <div class="no-print">
+        <span><strong>Borang Penilaian Soft Skills (Kemahiran Insaniah)</strong> • ${evaluation.studentName} (${evaluation.courseCode})</span>
+        <button class="btn-print" onclick="window.print()">Cetak / Simpan PDF</button>
+      </div>
+
+      <div class="header">
+        <div style="width: 140px;">
+          <img src="${utemLogoUrl}" alt="Logo Rasmi UTeM" class="header-logo" />
+        </div>
+        <div class="title-box">
+          <div class="univ">UNIVERSITI TEKNIKAL MALAYSIA MELAKA (UTeM)</div>
+          <div class="faculty">FAKULTI PENGURUSAN TEKNOLOGI DAN TEKNOUSAHAWANAN (FPTT)</div>
+          <div class="doc-title">BORANG PENILAIAN KEMAHIRAN INSANIAH (SOFT SKILLS) INDUSTRI</div>
+          <div style="font-size: 8.5pt; color: #475569; margin-top: 2px;">
+            PROGRAM SARJANA MUDA 2u2i WORK-BASED LEARNING (WBL)
+          </div>
+        </div>
+        <div style="width: 82px; text-align: right; font-size: 7.5pt; color: #64748b;">
+          <strong>FPTT-WBL</strong><br/>
+          Soft Skills (${weightPercent}%)
+        </div>
+      </div>
+
+      <div class="meta-grid">
+        <div class="meta-card">
+          <div style="font-weight: bold; border-bottom: 1px solid #cbd5e1; padding-bottom: 3px; margin-bottom: 4px; color: #1e3a8a;">
+            MAKLUMAT PELAJAR & PENEMPATAN
+          </div>
+          <div><strong>Nama Pelajar:</strong> ${evaluation.studentName}</div>
+          <div><strong>No. Matrik:</strong> ${evaluation.studentMatric}</div>
+          <div><strong>Program:</strong> ${evaluation.studentProgram || 'SARJANA MUDA TEKNOUSAHAWANAN (BTEC)'}</div>
+          <div><strong>Syarikat Penempatan:</strong> ${evaluation.companyName}</div>
+        </div>
+        <div class="meta-card">
+          <div style="font-weight: bold; border-bottom: 1px solid #cbd5e1; padding-bottom: 3px; margin-bottom: 4px; color: #1e3a8a;">
+            MAKLUMAT KURSUS & PENILAI
+          </div>
+          <div><strong>Kursus:</strong> ${evaluation.courseCode} - ${evaluation.courseName}</div>
+          <div><strong>Komponen Rasmi:</strong> ${part?.partCode || 'Bahagian B'} (Pemberat ${weightPercent}%)</div>
+          <div><strong>Jurulatih Industri (JI):</strong> ${evaluation.trainerName} (${evaluation.trainerPosition || 'Jurulatih Industri'})</div>
+          <div><strong>Pensyarah Kursus:</strong> ${evaluation.verifiedByLecturerName || evaluation.lecturerName || 'Pensyarah Kursus FPTT'}</div>
+        </div>
+      </div>
+
+      <div class="desc-box">
+        <div style="font-weight: bold; color: #1e40af; font-size: 9pt;">
+          ${part?.partTitle || 'Borang Penilaian Kemahiran Insaniah & Etika Profesional'}
+        </div>
+        <div style="color: #334155; margin-top: 2px;">
+          ${part?.description || 'Dinilai oleh Jurulatih Industri (JI) berasaskan pemerhatian sikap, etika, komunikasi, kerja berpasukan dan disiplin pelajar di industri.'}
+        </div>
+      </div>
+
+      <table class="rubric-table">
+        <thead>
+          <tr>
+            <th style="width: 45px; text-align: center;">No.</th>
+            <th>Kriteria Penilaian Kemahiran Insaniah (Soft Skills)</th>
+            <th style="width: 135px; text-align: center;">Tahap Prestasi</th>
+            <th style="width: 85px; text-align: center;">Skor (Maks: 4)</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${rowsHtml}
+          <tr style="background: #f8fafc; font-weight: bold;">
+            <td colspan="3" style="text-align: right; padding-right: 12px; font-size: 9pt;">
+              JUMLAH MARKAH SOFT SKILLS (MAKSIMUM: ${maxMarks} MARKAH):
+            </td>
+            <td style="text-align: center; font-size: 11.5pt; color: #1e3a8a; background: #e0f2fe;">
+              ${hasAnyScore ? `${rawTotal} / ${maxMarks} (${percentage}%)` : `- / ${maxMarks}`}
+            </td>
+          </tr>
+          <tr style="background: #ecfdf5; font-weight: bold;">
+            <td colspan="3" style="text-align: right; padding-right: 12px; font-size: 9pt; color: #065f46;">
+              SUMBANGAN MARKAH PEMBERAT KURSUS (${weightPercent}%) & GRED UTeM:
+            </td>
+            <td style="text-align: center; font-size: 11pt; color: #065f46;">
+              ${hasAnyScore ? `${weightedMark} / ${weightPercent}% (${gradeObj.grade})` : `- / ${weightPercent}%`}
+            </td>
+          </tr>
+        </tbody>
+      </table>
+
+      <div style="border: 1px solid #cbd5e1; border-radius: 4px; padding: 10px; margin-bottom: 10px; background: #fafafa;">
+        <div style="font-weight: bold; color: #1e3a8a; margin-bottom: 4px; font-size: 8.5pt;">
+          ULASAN & CADANGAN JURULATIH INDUSTRI (JI):
+        </div>
+        <div style="font-style: italic; color: #334155; font-size: 9pt; min-height: 36px;">
+          ${evaluation.trainerComments ? `"${evaluation.trainerComments}"` : 'Tiada ulasan tambahan direkodkan.'}
+        </div>
+        ${evaluation.trainerRecommendation ? `
+          <div style="font-size: 8.5pt; color: #065f46; margin-top: 6px; font-weight: 600;">
+            Cadangan / Syor: ${evaluation.trainerRecommendation}
+          </div>
+        ` : ''}
+      </div>
+
+      ${evaluation.lecturerComments ? `
+        <div style="border: 1px solid #93c5fd; border-radius: 4px; padding: 8px 10px; margin-bottom: 10px; background: #eff6ff;">
+          <div style="font-weight: bold; color: #1e3a8a; margin-bottom: 3px; font-size: 8.5pt;">
+            ULASAN PENGESAHAN PENSYARAH KURSUS (UTeM):
+          </div>
+          <div style="font-style: italic; color: #1e293b; font-size: 8.5pt;">
+            "${evaluation.lecturerComments}"
+          </div>
+        </div>
+      ` : ''}
+
+      <div class="sign-grid">
+        <div class="sign-box">
+          <div style="font-weight: bold; color: #1e3a8a; border-bottom: 1px solid #e2e8f0; padding-bottom: 4px; margin-bottom: 4px;">
+            Tandatangan Jurulatih Industri (JI):
+          </div>
+          ${renderSignatureSlotHtml('softskills-trainer', 'Jurulatih Industri', evaluation.trainerSignature)}
+          <div>Nama: <strong>${evaluation.trainerName}</strong></div>
+          <div>Jawatan: ${evaluation.trainerPosition || 'Jurulatih Industri'}</div>
+          <div>Tarikh: ${evaluation.submittedAt ? new Date(evaluation.submittedAt).toLocaleDateString('ms-MY') : new Date().toLocaleDateString('ms-MY')}</div>
+        </div>
+        <div class="sign-box">
+          <div style="font-weight: bold; color: #1e3a8a; border-bottom: 1px solid #e2e8f0; padding-bottom: 4px; margin-bottom: 4px;">
+            Pengesahan Pensyarah Kursus / Fakulti (TPF):
+          </div>
+          ${renderSignatureSlotHtml('softskills-lecturer', 'Pensyarah Kursus', evaluation.lecturerSignature)}
+          <div>Nama: <strong>${evaluation.verifiedByLecturerName || evaluation.lecturerName || 'Pensyarah Kursus FPTT'}</strong></div>
+          <div>Fakulti: FPTT, Universiti Teknikal Malaysia Melaka</div>
+          <div>Status: <span style="color: #065f46; font-weight: bold;">${evaluation.status === 'verified_by_lecturer' ? 'Disahkan' : hasAnyScore ? 'Dalam Tindakan' : 'Belum Dinilai'}</span></div>
+        </div>
+      </div>
+
+      <div style="margin-top: 20px; border-top: 1px solid #cbd5e1; padding-top: 6px; font-size: 7.5pt; color: #64748b; display: flex; justify-content: space-between;">
+        <div>Borang Rasmi Penilaian Soft Skills (Kemahiran Insaniah) • ${evaluation.courseCode} • FPTT UTeM</div>
+        <div>Dicetak melalui Sistem Pengurusan WBL FPTT • ${new Date().toLocaleString('ms-MY')}</div>
+      </div>
+      ${getDigitalSignaturePrintScript()}
+    </body>
+    </html>
+  `;
+
+  printWindow.document.open();
+  printWindow.document.write(html);
+  printWindow.document.close();
+};
+
