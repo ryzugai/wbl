@@ -27,7 +27,7 @@ import {
   GraduationCap, BookOpen, Settings, UserCog, Check, Info, ChevronRight, HelpCircle,
   UserPlus, UserMinus, CheckSquare, Bell, ArrowRight, Eye, RefreshCw, BarChart2,
   Mail, Phone, MapPin, ExternalLink, Layers, CheckCheck, Sliders, ChevronDown, Users,
-  Megaphone, MessageSquare, CalendarCheck, Sparkles
+  Megaphone, MessageSquare, CalendarCheck, Sparkles, Download
 } from 'lucide-react';
 import { CourseAnnouncementsSection } from '../components/CourseAnnouncementsSection';
 import { DigitalSignaturePad, getSavedUserSignature, saveUserSignature } from '../components/DigitalSignaturePad';
@@ -115,6 +115,7 @@ export const StudentEvaluationPage: React.FC<StudentEvaluationPageProps> = ({
   const [monitoringSearchQuery, setMonitoringSearchQuery] = useState('');
   const [monitoringStatusFilter, setMonitoringStatusFilter] = useState<string>('all');
   const [isSendingReminder, setIsSendingReminder] = useState<string | null>(null);
+  const [expandedMonitoringStudents, setExpandedMonitoringStudents] = useState<Record<string, boolean>>({});
 
   // Course Enrollment States (for Coordinator)
   const [selectedEnrollmentCourseCode, setSelectedEnrollmentCourseCode] = useState<string>('BTMT 3273(i)');
@@ -872,6 +873,170 @@ export const StudentEvaluationPage: React.FC<StudentEvaluationPageProps> = ({
           createdAt: new Date().toISOString(),
           updatedAt: new Date().toISOString()
         };
+
+    generateSoftSkillsAssessmentPrint(evalObj, language);
+  };
+
+  // Coordinator/Lecturer Helpers: Print or Download any student's assessment form directly from Course Monitoring
+  const handlePrintMonitoringMultiWeek = (
+    course: CourseLecturerAssignment,
+    row: {
+      studentId: string;
+      studentName: string;
+      studentMatric: string;
+      studentProgram: string;
+      companyName: string;
+      trainerName: string;
+      trainerPosition?: string;
+    },
+    weeklyEvalsMap: Map<number, StudentEvaluation>
+  ) => {
+    const weekConfigs = UTEM_WEEKLY_ASSESSMENTS[course.courseCode] || [];
+    if (weekConfigs.length === 0) {
+      generateCourseRubricPrint(course.courseCode, language);
+      return;
+    }
+    const seqItem = WBL_COURSE_SEQUENCE.find(c => c.courseCode === course.courseCode);
+    const evaluationsByWeek: Record<number, StudentEvaluation | undefined> = {};
+    weekConfigs.forEach(wc => {
+      evaluationsByWeek[wc.week] = weeklyEvalsMap.get(wc.week);
+    });
+
+    generateMultiWeekAssessmentPrint({
+      student: {
+        studentId: row.studentId,
+        studentName: row.studentName,
+        studentMatric: row.studentMatric,
+        studentProgram: row.studentProgram || 'SARJANA MUDA TEKNOUSAHAWANAN (BTEC)',
+        companyName: row.companyName
+      },
+      course: {
+        courseCode: course.courseCode,
+        courseName: course.courseName || seqItem?.courseName || course.courseCode,
+        jiWeightPercent: seqItem?.jiWeightPercent || 40,
+        lecturerName: course.lecturerName || 'Pensyarah Kursus FPTT',
+        lecturerStaffId: course.lecturerStaffId || ''
+      },
+      trainer: {
+        trainerName: row.trainerName || 'Jurulatih Industri',
+        trainerPosition: row.trainerPosition || 'Jurulatih Industri',
+        trainerCompany: row.companyName
+      },
+      weekConfigs,
+      evaluationsByWeek,
+      language
+    });
+  };
+
+  const handlePrintMonitoringSingleWeek = (
+    course: CourseLecturerAssignment,
+    row: {
+      studentId: string;
+      studentName: string;
+      studentMatric: string;
+      studentProgram: string;
+      companyName: string;
+      trainerId?: string;
+      trainerName: string;
+      trainerPosition?: string;
+    },
+    weekConfig: WeeklyAssessmentConfig,
+    existingEval?: StudentEvaluation
+  ) => {
+    const evalObj: StudentEvaluation = existingEval || {
+      id: `temp_${course.courseCode}_w${weekConfig.week}_${row.studentMatric}`,
+      studentId: row.studentId,
+      studentName: row.studentName,
+      studentMatric: row.studentMatric,
+      studentProgram: row.studentProgram || 'SARJANA MUDA TEKNOUSAHAWANAN (BTEC)',
+      companyName: row.companyName,
+      courseCode: course.courseCode,
+      courseName: course.courseName || weekConfig.courseName,
+      evaluationType: 'weekly',
+      weekNumber: weekConfig.week,
+      startDate: weekConfig.startDate,
+      endDate: weekConfig.endDate,
+      weeklyTaskTitle: weekConfig.taskTitle,
+      weeklyScores: { area1: 0, area2: 0, area3: 0, total: 0 },
+      trainerId: row.trainerId || '',
+      trainerName: row.trainerName || 'Jurulatih Industri',
+      trainerPosition: row.trainerPosition || 'Jurulatih Industri',
+      trainerCompany: row.companyName,
+      lecturerId: course.lecturerId || '',
+      lecturerName: course.lecturerName || 'Pensyarah Kursus FPTT',
+      lecturerStaffId: course.lecturerStaffId || '',
+      scores: {
+        taskKnowledge: 0, workQuality: 0, problemSolving: 0, toolCompetency: 0,
+        punctuality: 0, communication: 0, workEthics: 0, adaptability: 0,
+        logbookQuality: 0, reflectionQuality: 0
+      },
+      technicalSubtotal: 0,
+      softSkillsSubtotal: 0,
+      logbookSubtotal: 0,
+      totalScore: 0,
+      grade: '-',
+      trainerComments: '',
+      status: 'draft',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString()
+    };
+    generateWeeklyStudentAssessmentPrint(evalObj, weekConfig, language);
+  };
+
+  const handlePrintMonitoringSoftSkills = (
+    course: CourseLecturerAssignment,
+    row: {
+      studentId: string;
+      studentName: string;
+      studentMatric: string;
+      studentProgram: string;
+      companyName: string;
+      trainerId?: string;
+      trainerName: string;
+      trainerPosition?: string;
+    },
+    existingEval?: StudentEvaluation
+  ) => {
+    const ssSpec = getSoftSkillsRubricPart(course.courseCode);
+    const ssCriteria = ssSpec.part?.criteria || [];
+    const maxMarks = ssCriteria.reduce((sum, c) => sum + (c.maxScore || 4), 0) || 24;
+    const weightPercent = ssSpec.part?.weightagePercent || 20;
+
+    const evalObj: StudentEvaluation = existingEval || {
+      id: `temp_softskills_${course.courseCode}_${row.studentMatric}`,
+      studentId: row.studentId,
+      studentName: row.studentName,
+      studentMatric: row.studentMatric,
+      studentProgram: row.studentProgram || 'SARJANA MUDA TEKNOUSAHAWANAN (BTEC)',
+      companyName: row.companyName,
+      courseCode: course.courseCode,
+      courseName: course.courseName || ssSpec.courseName,
+      evaluationType: 'soft_skills',
+      rubricScores: {},
+      softSkillsWeightPercent: weightPercent,
+      softSkillsMaxMarks: maxMarks,
+      trainerId: row.trainerId || '',
+      trainerName: row.trainerName || 'Jurulatih Industri',
+      trainerPosition: row.trainerPosition || 'Jurulatih Industri',
+      trainerCompany: row.companyName,
+      lecturerId: course.lecturerId || '',
+      lecturerName: course.lecturerName || 'Pensyarah Kursus FPTT',
+      lecturerStaffId: course.lecturerStaffId || '',
+      scores: {
+        taskKnowledge: 0, workQuality: 0, problemSolving: 0, toolCompetency: 0,
+        punctuality: 0, communication: 0, workEthics: 0, adaptability: 0,
+        logbookQuality: 0, reflectionQuality: 0
+      },
+      technicalSubtotal: 0,
+      softSkillsSubtotal: 0,
+      logbookSubtotal: 0,
+      totalScore: 0,
+      grade: '-',
+      trainerComments: '',
+      status: 'draft',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString()
+    };
 
     generateSoftSkillsAssessmentPrint(evalObj, language);
   };
@@ -3485,15 +3650,81 @@ export const StudentEvaluationPage: React.FC<StudentEvaluationPageProps> = ({
                 }
               }
 
-              // Build clean student items
+              const courseWeekConfigs = UTEM_WEEKLY_ASSESSMENTS[currentCourse.courseCode] || [];
+              const courseSoftSkillsSpec = getSoftSkillsRubricPart(currentCourse.courseCode);
+
+              // Build clean student items with full assessment form breakdown
               const studentRows = Array.from(resolvedMap.values()).map((res) => {
                 const resMatricNorm = normalizeMatric(res.studentMatric);
-                const evalData = evaluations.find(e =>
+                const studentCourseEvals = evaluations.filter(e =>
                   e.courseCode === currentCourse.courseCode &&
                   (e.studentId === res.canonicalId ||
                     (res.studentUser && e.studentId === res.studentUser.id) ||
                     (Boolean(resMatricNorm) && normalizeMatric(e.studentMatric) === resMatricNorm))
                 );
+
+                const weeklyEvalsMap = new Map<number, StudentEvaluation>();
+                let softSkillsEval: StudentEvaluation | undefined;
+                let comprehensiveEval: StudentEvaluation | undefined;
+
+                studentCourseEvals.forEach(ev => {
+                  if (ev.evaluationType === 'soft_skills') {
+                    softSkillsEval = ev;
+                  } else if (ev.evaluationType === 'weekly' || (ev.weekNumber !== undefined && ev.weekNumber !== null)) {
+                    if (ev.weekNumber) weeklyEvalsMap.set(ev.weekNumber, ev);
+                  } else {
+                    comprehensiveEval = ev;
+                  }
+                });
+
+                const weeklyEvalList = Array.from(weeklyEvalsMap.values());
+                const evaluatedWeeksCount = courseWeekConfigs.filter(wc => Boolean(weeklyEvalsMap.get(wc.week)?.weeklyScores)).length;
+                const weeklyAvgPercent = evaluatedWeeksCount > 0
+                  ? Math.round(
+                      courseWeekConfigs.reduce((sum, wc) => {
+                        const wkEv = weeklyEvalsMap.get(wc.week);
+                        return sum + (wkEv?.weeklyScores ? (wkEv.weeklyScores.total / 12) * 100 : 0);
+                      }, 0) / evaluatedWeeksCount
+                    )
+                  : null;
+
+                const evalData = comprehensiveEval || softSkillsEval || weeklyEvalList[0];
+
+                const weeklySavedSigs = formSignatures.length >= 0
+                  ? StorageService.getFormSignatures({
+                      studentId: res.canonicalId,
+                      studentMatric: res.studentMatric,
+                      courseCode: currentCourse.courseCode,
+                      scope: 'weekly'
+                    })
+                  : undefined;
+                const softSkillsSavedSigs = formSignatures.length >= 0
+                  ? StorageService.getFormSignatures({
+                      studentId: res.canonicalId,
+                      studentMatric: res.studentMatric,
+                      courseCode: currentCourse.courseCode,
+                      scope: 'soft_skills'
+                    })
+                  : undefined;
+                const compSavedSigs = formSignatures.length >= 0
+                  ? StorageService.getFormSignatures({
+                      studentId: res.canonicalId,
+                      studentMatric: res.studentMatric,
+                      courseCode: currentCourse.courseCode,
+                      scope: 'comprehensive'
+                    })
+                  : undefined;
+
+                const resolvedTotalScore = comprehensiveEval
+                  ? comprehensiveEval.totalScore
+                  : weeklyAvgPercent !== null
+                  ? weeklyAvgPercent
+                  : softSkillsEval
+                  ? softSkillsEval.totalScore
+                  : null;
+                const resolvedGrade = resolvedTotalScore !== null
+                  ? calculateUTeMGrade(resolvedTotalScore).grade
+                  : null;
 
                 return {
                   studentId: res.canonicalId,
@@ -3510,9 +3741,17 @@ export const StudentEvaluationPage: React.FC<StudentEvaluationPageProps> = ({
                   trainerPhone: evalData?.trainerPhone || res.trainerPhone,
                   trainerEmail: evalData?.trainerEmail || res.trainerEmail,
                   evaluation: evalData,
+                  weeklyEvalsMap,
+                  evaluatedWeeksCount,
+                  weeklyAvgPercent,
+                  softSkillsEval,
+                  comprehensiveEval,
+                  weeklySavedSigs,
+                  softSkillsSavedSigs,
+                  compSavedSigs,
                   status: evalData ? evalData.status : 'unassessed',
-                  totalScore: evalData ? evalData.totalScore : null,
-                  grade: evalData ? evalData.grade : null,
+                  totalScore: resolvedTotalScore,
+                  grade: resolvedGrade,
                   scores: evalData?.scores
                 };
               });
@@ -3542,6 +3781,8 @@ export const StudentEvaluationPage: React.FC<StudentEvaluationPageProps> = ({
                 }
                 return true;
               });
+
+              const allExpandedInCourse = filteredRows.length > 0 && filteredRows.every(r => Boolean(expandedMonitoringStudents[`${currentCourse.courseCode}::${r.studentId}`]));
 
               return (
                 <div key={currentCourse.id || currentCourse.courseCode} className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm space-y-6">
@@ -3686,7 +3927,28 @@ export const StudentEvaluationPage: React.FC<StudentEvaluationPageProps> = ({
                       />
                     </div>
 
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setExpandedMonitoringStudents(prev => {
+                            const next = { ...prev };
+                            filteredRows.forEach(r => {
+                              next[`${currentCourse.courseCode}::${r.studentId}`] = !allExpandedInCourse;
+                            });
+                            return next;
+                          });
+                        }}
+                        className="px-3 py-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5"
+                      >
+                        <FileText size={14} />
+                        <span>
+                          {allExpandedInCourse
+                            ? (language === 'ms' ? 'Tutup Semua Pecahan Borang' : 'Collapse All Forms')
+                            : (language === 'ms' ? 'Buka Semua Pecahan Borang' : 'Expand All Forms')}
+                        </span>
+                      </button>
+
                       <Filter size={15} className="text-slate-400 shrink-0" />
                       <select
                         value={monitoringStatusFilter}
@@ -3710,15 +3972,16 @@ export const StudentEvaluationPage: React.FC<StudentEvaluationPageProps> = ({
                           <th className="p-3.5 text-center w-12">#</th>
                           <th className="p-3.5">{language === 'ms' ? 'Pelajar & Matrik' : 'Student & Matric'}</th>
                           <th className="p-3.5">{language === 'ms' ? 'Organisasi & Jurulatih' : 'Organization & Coach'}</th>
+                          <th className="p-3.5">{language === 'ms' ? 'Pecahan Borang Penilaian' : 'Assessment Forms Breakdown'}</th>
                           <th className="p-3.5 text-center">{language === 'ms' ? 'Status Penilaian' : 'Status'}</th>
                           <th className="p-3.5 text-center">{language === 'ms' ? 'Skor & Gred UTeM' : 'Scores & Grade'}</th>
-                          <th className="p-3.5 text-right">{language === 'ms' ? 'Tindakan Pensyarah' : 'Actions'}</th>
+                          <th className="p-3.5 text-right">{language === 'ms' ? 'Tindakan' : 'Actions'}</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100 text-xs">
                         {filteredRows.length === 0 ? (
                           <tr>
-                            <td colSpan={6} className="p-8 text-center text-slate-400">
+                            <td colSpan={7} className="p-8 text-center text-slate-400">
                               {language === 'ms' ? 'Tiada rekod pelajar padan dengan tapisan.' : 'No student records match filter.'}
                             </td>
                           </tr>
@@ -3728,194 +3991,585 @@ export const StudentEvaluationPage: React.FC<StudentEvaluationPageProps> = ({
                             const isVerified = row.status === 'verified_by_lecturer';
                             const isUnassessed = row.status === 'unassessed';
                             const isRevision = row.status === 'revision_requested';
+                            const expandKey = `${currentCourse.courseCode}::${row.studentId}`;
+                            const isExpanded = Boolean(expandedMonitoringStudents[expandKey]);
+
+                            const hasWkTrainerSig = Boolean(
+                              row.weeklySavedSigs?.trainerSignature ||
+                              Array.from(row.weeklyEvalsMap.values()).some(ev => Boolean(ev.trainerSignature))
+                            );
+                            const hasWkLecturerSig = Boolean(
+                              row.weeklySavedSigs?.lecturerSignature ||
+                              Array.from(row.weeklyEvalsMap.values()).some(ev => Boolean(ev.lecturerSignature))
+                            );
+                            const hasSsTrainerSig = Boolean(row.softSkillsEval?.trainerSignature || row.softSkillsSavedSigs?.trainerSignature);
+                            const hasSsLecturerSig = Boolean(row.softSkillsEval?.lecturerSignature || row.softSkillsSavedSigs?.lecturerSignature);
+                            const hasCompTrainerSig = Boolean(row.comprehensiveEval?.trainerSignature || row.compSavedSigs?.trainerSignature);
+                            const hasCompLecturerSig = Boolean(row.comprehensiveEval?.lecturerSignature || row.compSavedSigs?.lecturerSignature);
+
+                            const totalWeeksCount = courseWeekConfigs.length;
 
                             return (
-                              <tr 
-                                key={row.studentId} 
-                                className={`transition-colors ${
-                                  isSubmitted 
-                                    ? 'bg-amber-50/40 hover:bg-amber-50/70' 
-                                    : 'hover:bg-slate-50/70'
-                                }`}
-                              >
-                                <td className="p-3.5 text-center font-bold text-slate-400">
-                                  {index + 1}
-                                </td>
+                              <React.Fragment key={row.studentId}>
+                                <tr
+                                  className={`transition-colors ${
+                                    isExpanded
+                                      ? 'bg-indigo-50/40'
+                                      : isSubmitted
+                                      ? 'bg-amber-50/40 hover:bg-amber-50/70'
+                                      : 'hover:bg-slate-50/70'
+                                  }`}
+                                >
+                                  <td className="p-3.5 text-center font-bold text-slate-400">
+                                    {index + 1}
+                                  </td>
 
-                                {/* Student Information */}
-                                <td className="p-3.5">
-                                  <div className="flex items-center gap-3">
-                                    <div className="w-8 h-8 rounded-full bg-blue-100 text-blue-700 font-bold flex items-center justify-center shrink-0">
-                                      {row.studentName.charAt(0)}
+                                  {/* Student Information */}
+                                  <td className="p-3.5">
+                                    <div className="flex items-center gap-3">
+                                      <div className="w-8 h-8 rounded-full bg-blue-100 text-blue-700 font-bold flex items-center justify-center shrink-0">
+                                        {row.studentName.charAt(0)}
+                                      </div>
+                                      <div>
+                                        <div className="font-bold text-slate-800">{row.studentName}</div>
+                                        <div className="text-[11px] font-mono text-slate-500">{row.studentMatric}</div>
+                                        <div className="text-[10px] text-slate-400">{row.studentProgram}</div>
+                                      </div>
                                     </div>
-                                    <div>
-                                      <div className="font-bold text-slate-800">{row.studentName}</div>
-                                      <div className="text-[11px] font-mono text-slate-500">{row.studentMatric}</div>
-                                      <div className="text-[10px] text-slate-400">{row.studentProgram}</div>
-                                    </div>
-                                  </div>
-                                </td>
+                                  </td>
 
-                                {/* Company & Coach Information */}
-                                <td className="p-3.5">
-                                  <div className="space-y-0.5">
-                                    <div className="font-bold text-slate-800 flex items-center gap-1.5">
-                                      <Building2 size={13} className="text-slate-400 shrink-0" />
-                                      <span>{row.companyName}</span>
-                                    </div>
-                                    <div className="text-[11px] text-slate-600 flex items-center gap-1.5">
-                                      <UserCheck size={12} className="text-blue-500 shrink-0" />
-                                      <span>{row.trainerName}</span>
-                                    </div>
-                                    <div className="text-[10px] text-slate-400">
-                                      {row.trainerPhone !== '-' ? `Tel: ${row.trainerPhone}` : row.companyLocation}
-                                    </div>
-                                  </div>
-                                </td>
-
-                                {/* Evaluation Status */}
-                                <td className="p-3.5 text-center">
-                                  {isVerified && (
-                                    <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300">
-                                      <CheckCircle2 size={12} />
-                                      <span>{language === 'ms' ? 'Disahkan Pensyarah' : 'Verified'}</span>
-                                    </span>
-                                  )}
-                                  {isSubmitted && (
-                                    <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-300 animate-pulse">
-                                      <Clock size={12} />
-                                      <span>{language === 'ms' ? 'Menunggu Pengesahan' : 'Pending Verification'}</span>
-                                    </span>
-                                  )}
-                                  {isRevision && (
-                                    <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-bold bg-red-100 text-red-800 border border-red-300">
-                                      <AlertCircle size={12} />
-                                      <span>{language === 'ms' ? 'Semakan Semula' : 'Revision'}</span>
-                                    </span>
-                                  )}
-                                  {isUnassessed && (
-                                    <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-bold bg-slate-100 text-slate-600 border border-slate-200">
-                                      <Clock size={12} className="text-slate-400" />
-                                      <span>{language === 'ms' ? 'Belum Dinilai Jurulatih' : 'Awaiting Trainer'}</span>
-                                    </span>
-                                  )}
-                                </td>
-
-                                {/* Scores & Grade */}
-                                <td className="p-3.5 text-center">
-                                  {row.evaluation ? (
+                                  {/* Company & Coach Information */}
+                                  <td className="p-3.5">
                                     <div className="space-y-0.5">
-                                      <div className="flex items-center justify-center gap-1.5">
-                                        <span className="text-sm font-black text-indigo-900">
-                                          {row.totalScore}/100
-                                        </span>
-                                        <span className={`text-xs font-black px-1.5 py-0.2 rounded ${
-                                          row.totalScore! >= 80 ? 'bg-emerald-100 text-emerald-800' :
-                                          row.totalScore! >= 65 ? 'bg-blue-100 text-blue-800' :
-                                          'bg-amber-100 text-amber-800'
-                                        }`}>
-                                          Gred {row.grade}
-                                        </span>
+                                      <div className="font-bold text-slate-800 flex items-center gap-1.5">
+                                        <Building2 size={13} className="text-slate-400 shrink-0" />
+                                        <span>{row.companyName}</span>
                                       </div>
-                                      <div className="text-[10px] text-slate-400 font-mono">
-                                        T:{row.evaluation.technicalSubtotal} | I:{row.evaluation.softSkillsSubtotal} | L:{row.evaluation.logbookSubtotal}
+                                      <div className="text-[11px] text-slate-600 flex items-center gap-1.5">
+                                        <UserCheck size={12} className="text-blue-500 shrink-0" />
+                                        <span>{row.trainerName}</span>
+                                      </div>
+                                      <div className="text-[10px] text-slate-400">
+                                        {row.trainerPhone !== '-' ? `Tel: ${row.trainerPhone}` : row.companyLocation}
                                       </div>
                                     </div>
-                                  ) : (
-                                    <span className="text-slate-400 text-xs italic">-</span>
-                                  )}
-                                </td>
+                                  </td>
 
-                                {/* Actions */}
-                                <td className="p-3.5 text-right">
-                                  <div className="flex items-center justify-end gap-1.5">
-                                    {isSubmitted && row.evaluation && (
-                                      canUserVerifyCourse(currentCourse.courseCode) ? (
+                                  {/* Assessment Forms Breakdown Summary + Toggle */}
+                                  <td className="p-3.5">
+                                    <div className="space-y-1.5">
+                                      <div className="flex flex-wrap items-center gap-1.5">
+                                        <span className={`px-2 py-0.5 rounded-md text-[10px] font-bold border ${
+                                          row.evaluatedWeeksCount > 0 && row.evaluatedWeeksCount >= totalWeeksCount
+                                            ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                            : row.evaluatedWeeksCount > 0
+                                            ? 'bg-blue-50 text-blue-800 border-blue-200'
+                                            : 'bg-slate-50 text-slate-500 border-slate-200'
+                                        }`}>
+                                          Mingguan: {row.evaluatedWeeksCount}/{totalWeeksCount}
+                                        </span>
+                                        <span className={`px-2 py-0.5 rounded-md text-[10px] font-bold border ${
+                                          row.softSkillsEval
+                                            ? 'bg-teal-50 text-teal-800 border-teal-200'
+                                            : 'bg-slate-50 text-slate-500 border-slate-200'
+                                        }`}>
+                                          Soft Skills: {row.softSkillsEval ? `${row.softSkillsEval.totalScore}%` : 'Belum'}
+                                        </span>
+                                        {row.comprehensiveEval && (
+                                          <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-indigo-50 text-indigo-800 border border-indigo-200">
+                                            Menyeluruh: {row.comprehensiveEval.totalScore}%
+                                          </span>
+                                        )}
+                                      </div>
+
+                                      <div className="flex flex-wrap items-center gap-1.5">
                                         <button
                                           type="button"
-                                          onClick={() => handleOpenReviewModal(row.evaluation!)}
-                                          className="px-3 py-1.5 bg-amber-500 hover:bg-amber-600 text-white rounded-lg text-xs font-black shadow-sm transition-all flex items-center gap-1"
-                                          title="Semak dan sahkan penilaian pelajar ini sebagai pensyarah kursus yang ditugaskan"
-                                        >
-                                          <ShieldCheck size={13} />
-                                          <span>{language === 'ms' ? 'Semak & Sahkan' : 'Review & Verify'}</span>
-                                        </button>
-                                      ) : (
-                                        <button
-                                          type="button"
-                                          onClick={() => handleOpenReviewModal(row.evaluation!)}
-                                          className="px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-bold transition-all flex items-center gap-1 border border-slate-300"
-                                          title={`Pengesah rasmi: ${getCourseAssignedLecturer(currentCourse.courseCode)?.lecturerName || 'Pensyarah Kursus Ditugaskan'}`}
-                                        >
-                                          <Eye size={13} className="text-slate-500" />
-                                          <span>{language === 'ms' ? 'Lihat Markah' : 'View Marks'}</span>
-                                        </button>
-                                      )
-                                    )}
-
-                                    {row.evaluation && (
-                                      <button
-                                        type="button"
-                                        onClick={() => {
-                                          const ev = row.evaluation!;
-                                          if (ev.evaluationType === 'soft_skills') {
-                                            generateSoftSkillsAssessmentPrint(ev, language);
-                                          } else if (ev.evaluationType === 'weekly' || ev.weekNumber) {
-                                            const wkList = UTEM_WEEKLY_ASSESSMENTS[ev.courseCode] || [];
-                                            const wkCfg = wkList.find(w => w.week === ev.weekNumber);
-                                            generateWeeklyStudentAssessmentPrint(ev, wkCfg, language);
-                                          } else {
-                                            generateEvaluationPrint(ev, language);
+                                          onClick={() =>
+                                            setExpandedMonitoringStudents(prev => ({
+                                              ...prev,
+                                              [expandKey]: !prev[expandKey]
+                                            }))
                                           }
-                                        }}
-                                        className="px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-bold transition-all flex items-center gap-1"
-                                        title="Papar / Cetak / Muat Turun Borang Bertandatangan Rasmi UTeM"
-                                      >
-                                        <Printer size={13} />
-                                        <span>{isVerified ? 'Slip' : 'Cetak'}</span>
-                                      </button>
-                                    )}
+                                          className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all flex items-center gap-1 border ${
+                                            isExpanded
+                                              ? 'bg-indigo-600 text-white border-indigo-700 shadow-xs'
+                                              : 'bg-white hover:bg-indigo-50 text-indigo-700 border-indigo-200'
+                                          }`}
+                                        >
+                                          {isExpanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                                          <span>{isExpanded ? 'Tutup Pecahan Borang' : 'Pecahan Borang'}</span>
+                                        </button>
 
+                                        {(hasWkTrainerSig || hasSsTrainerSig || hasCompTrainerSig) && (
+                                          <span className="px-1.5 py-0.5 rounded-full text-[9px] font-bold bg-blue-50 text-blue-700 border border-blue-200">
+                                            ✓ Sign JI
+                                          </span>
+                                        )}
+                                        {(hasWkLecturerSig || hasSsLecturerSig || hasCompLecturerSig) && (
+                                          <span className="px-1.5 py-0.5 rounded-full text-[9px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                                            ✓ Sign Pensyarah
+                                          </span>
+                                        )}
+                                      </div>
+                                    </div>
+                                  </td>
+
+                                  {/* Evaluation Status */}
+                                  <td className="p-3.5 text-center">
+                                    {isVerified && (
+                                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300">
+                                        <CheckCircle2 size={12} />
+                                        <span>{language === 'ms' ? 'Disahkan Pensyarah' : 'Verified'}</span>
+                                      </span>
+                                    )}
+                                    {isSubmitted && (
+                                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-300 animate-pulse">
+                                        <Clock size={12} />
+                                        <span>{language === 'ms' ? 'Menunggu Pengesahan' : 'Pending Verification'}</span>
+                                      </span>
+                                    )}
+                                    {isRevision && (
+                                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-bold bg-red-100 text-red-800 border border-red-300">
+                                        <AlertCircle size={12} />
+                                        <span>{language === 'ms' ? 'Semakan Semula' : 'Revision'}</span>
+                                      </span>
+                                    )}
                                     {isUnassessed && (
-                                      <button
-                                        type="button"
-                                        onClick={() => handleSendReminderToTrainer(row.studentName, row.studentMatric, currentCourse.courseCode, row.trainerId, row.trainerName)}
-                                        disabled={isSendingReminder === `${row.studentMatric}_${currentCourse.courseCode}`}
-                                        className="px-2.5 py-1.5 bg-slate-100 hover:bg-amber-100 text-slate-700 hover:text-amber-900 rounded-lg text-xs font-bold transition-all flex items-center gap-1"
-                                        title="Hantar peringatan kepada Jurulatih Industri"
-                                      >
-                                        <Bell size={13} className="text-amber-600" />
-                                        <span>{isSendingReminder === `${row.studentMatric}_${currentCourse.courseCode}` ? '...' : 'Peringatan'}</span>
-                                      </button>
+                                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-bold bg-slate-100 text-slate-600 border border-slate-200">
+                                        <Clock size={12} className="text-slate-400" />
+                                        <span>{language === 'ms' ? 'Belum Dinilai Jurulatih' : 'Awaiting Trainer'}</span>
+                                      </span>
                                     )}
+                                  </td>
 
-                                    {(isLecturer || isCoordinator) && (
-                                      <button
-                                        type="button"
-                                        onClick={() => {
-                                          if (onNavigate) onNavigate('wblMessaging');
-                                        }}
-                                        className="px-2.5 py-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 rounded-lg text-xs font-bold transition-all flex items-center gap-1 shadow-2xs"
-                                        title={`Mesej Jurulatih Industri (${row.trainerName})`}
-                                      >
-                                        <MessageSquare size={13} />
-                                        <span>Mesej</span>
-                                      </button>
+                                  {/* Scores & Grade */}
+                                  <td className="p-3.5 text-center">
+                                    {row.totalScore !== null ? (
+                                      <div className="space-y-0.5">
+                                        <div className="flex items-center justify-center gap-1.5">
+                                          <span className="text-sm font-black text-indigo-900">
+                                            {row.totalScore}/100
+                                          </span>
+                                          <span className={`text-xs font-black px-1.5 py-0.2 rounded ${
+                                            row.totalScore >= 80 ? 'bg-emerald-100 text-emerald-800' :
+                                            row.totalScore >= 65 ? 'bg-blue-100 text-blue-800' :
+                                            'bg-amber-100 text-amber-800'
+                                          }`}>
+                                            Gred {row.grade}
+                                          </span>
+                                        </div>
+                                        {row.comprehensiveEval ? (
+                                          <div className="text-[10px] text-slate-400 font-mono">
+                                            T:{row.comprehensiveEval.technicalSubtotal} | I:{row.comprehensiveEval.softSkillsSubtotal} | L:{row.comprehensiveEval.logbookSubtotal}
+                                          </div>
+                                        ) : (
+                                          <div className="text-[10px] text-slate-400 font-medium">
+                                            {row.evaluatedWeeksCount > 0 ? `Purata ${row.evaluatedWeeksCount} Minggu` : 'Soft Skills'}
+                                          </div>
+                                        )}
+                                      </div>
+                                    ) : (
+                                      <span className="text-slate-400 text-xs italic">-</span>
                                     )}
+                                  </td>
 
-                                    {isCoordinator && (
-                                      <button
-                                        type="button"
-                                        onClick={() => handleUnenrollSingleStudent(currentCourse.courseCode, row.studentId, row.studentName)}
-                                        className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg"
-                                        title="Keluarkan daripada kursus"
-                                      >
-                                        <Trash2 size={13} />
-                                      </button>
-                                    )}
-                                  </div>
-                                </td>
-                              </tr>
+                                  {/* Actions */}
+                                  <td className="p-3.5 text-right">
+                                    <div className="flex items-center justify-end gap-1.5">
+                                      {isSubmitted && row.evaluation && (
+                                        canUserVerifyCourse(currentCourse.courseCode) ? (
+                                          <button
+                                            type="button"
+                                            onClick={() => handleOpenReviewModal(row.evaluation!)}
+                                            className="px-3 py-1.5 bg-amber-500 hover:bg-amber-600 text-white rounded-lg text-xs font-black shadow-sm transition-all flex items-center gap-1"
+                                            title="Semak dan sahkan penilaian pelajar ini sebagai pensyarah kursus yang ditugaskan"
+                                          >
+                                            <ShieldCheck size={13} />
+                                            <span>{language === 'ms' ? 'Semak & Sahkan' : 'Review & Verify'}</span>
+                                          </button>
+                                        ) : (
+                                          <button
+                                            type="button"
+                                            onClick={() => handleOpenReviewModal(row.evaluation!)}
+                                            className="px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-bold transition-all flex items-center gap-1 border border-slate-300"
+                                            title={`Pengesah rasmi: ${getCourseAssignedLecturer(currentCourse.courseCode)?.lecturerName || 'Pensyarah Kursus Ditugaskan'}`}
+                                          >
+                                            <Eye size={13} className="text-slate-500" />
+                                            <span>{language === 'ms' ? 'Lihat Markah' : 'View Marks'}</span>
+                                          </button>
+                                        )
+                                      )}
+
+                                      {isUnassessed && (
+                                        <button
+                                          type="button"
+                                          onClick={() => handleSendReminderToTrainer(row.studentName, row.studentMatric, currentCourse.courseCode, row.trainerId, row.trainerName)}
+                                          disabled={isSendingReminder === `${row.studentMatric}_${currentCourse.courseCode}`}
+                                          className="px-2.5 py-1.5 bg-slate-100 hover:bg-amber-100 text-slate-700 hover:text-amber-900 rounded-lg text-xs font-bold transition-all flex items-center gap-1"
+                                          title="Hantar peringatan kepada Jurulatih Industri"
+                                        >
+                                          <Bell size={13} className="text-amber-600" />
+                                          <span>{isSendingReminder === `${row.studentMatric}_${currentCourse.courseCode}` ? '...' : 'Peringatan'}</span>
+                                        </button>
+                                      )}
+
+                                      {(isLecturer || isCoordinator) && (
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            if (onNavigate) onNavigate('wblMessaging');
+                                          }}
+                                          className="px-2.5 py-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 rounded-lg text-xs font-bold transition-all flex items-center gap-1 shadow-2xs"
+                                          title={`Mesej Jurulatih Industri (${row.trainerName})`}
+                                        >
+                                          <MessageSquare size={13} />
+                                          <span>Mesej</span>
+                                        </button>
+                                      )}
+
+                                      {isCoordinator && (
+                                        <button
+                                          type="button"
+                                          onClick={() => handleUnenrollSingleStudent(currentCourse.courseCode, row.studentId, row.studentName)}
+                                          className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg"
+                                          title="Keluarkan daripada kursus"
+                                        >
+                                          <Trash2 size={13} />
+                                        </button>
+                                      )}
+                                    </div>
+                                  </td>
+                                </tr>
+
+                                {/* EXPANDABLE PER-STUDENT ASSESSMENT FORMS BREAKDOWN DRAWER */}
+                                {isExpanded && (
+                                  <tr className="bg-slate-50/90 border-b border-indigo-200/70">
+                                    <td colSpan={7} className="p-4 sm:p-5">
+                                      <div className="space-y-4">
+                                        <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-200">
+                                          <div className="flex items-center gap-2">
+                                            <span className="p-1.5 rounded-lg bg-indigo-100 text-indigo-700">
+                                              <FileText size={15} />
+                                            </span>
+                                            <div>
+                                              <h5 className="text-xs sm:text-sm font-black text-slate-900">
+                                                Pecahan Borang Penilaian — {row.studentName} ({row.studentMatric})
+                                              </h5>
+                                              <p className="text-[11px] text-slate-500">
+                                                Kursus {currentCourse.courseCode} ({currentCourse.courseName}) • Semua borang dengan tandatangan digital kekal sedia untuk disemak, dicetak & dimuat turun PDF.
+                                              </p>
+                                            </div>
+                                          </div>
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              setExpandedMonitoringStudents(prev => ({
+                                                ...prev,
+                                                [expandKey]: false
+                                              }))
+                                            }
+                                            className="px-2.5 py-1 bg-white hover:bg-slate-100 border border-slate-300 text-slate-600 rounded-lg text-[11px] font-bold"
+                                          >
+                                            Tutup
+                                          </button>
+                                        </div>
+
+                                        {/* 1. BORANG PENTAKSIRAN MINGGUAN (GABUNGAN + PECAHAN SETIAP MINGGU) */}
+                                        <div className="bg-white rounded-2xl border border-blue-200/80 p-4 shadow-2xs space-y-3">
+                                          <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-3">
+                                            <div className="space-y-1">
+                                              <div className="flex flex-wrap items-center gap-2">
+                                                <span className="text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-md bg-blue-700 text-white">
+                                                  1. Borang Pentaksiran Mingguan ({totalWeeksCount} Minggu)
+                                                </span>
+                                                <span className="text-[11px] font-bold text-blue-900 bg-blue-50 border border-blue-200 px-2 py-0.5 rounded-md">
+                                                  {row.evaluatedWeeksCount} / {totalWeeksCount} Minggu Dinilai
+                                                  {row.weeklyAvgPercent !== null ? ` • Purata ${row.weeklyAvgPercent}% (${calculateUTeMGrade(row.weeklyAvgPercent).grade})` : ''}
+                                                </span>
+                                                <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${hasWkTrainerSig ? 'bg-emerald-100 text-emerald-800 border border-emerald-300' : 'bg-slate-100 text-slate-500 border border-slate-200'}`}>
+                                                  {hasWkTrainerSig ? '✓ Sign JI Kekal' : 'Sign JI: Belum'}
+                                                </span>
+                                                <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${hasWkLecturerSig ? 'bg-emerald-100 text-emerald-800 border border-emerald-300' : 'bg-slate-100 text-slate-500 border border-slate-200'}`}>
+                                                  {hasWkLecturerSig ? '✓ Sign Pensyarah Kekal' : 'Sign Pensyarah: Belum'}
+                                                </span>
+                                              </div>
+                                              <p className="text-[11px] text-slate-500">
+                                                Borang gabungan ringkasan + kesemua {totalWeeksCount} minggu penilaian beserta tandatangan digital Jurulatih Industri & Pensyarah.
+                                              </p>
+                                            </div>
+
+                                            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                                              <button
+                                                type="button"
+                                                onClick={() => {
+                                                  setSelectedWeeklyStudentMatric(row.studentMatric || row.studentId);
+                                                  setSelectedWeeklyCourseCode(currentCourse.courseCode);
+                                                  setActiveTab('weeklyAssessment');
+                                                }}
+                                                className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-xl text-[11px] font-bold flex items-center gap-1 border border-slate-300"
+                                              >
+                                                <Eye size={13} />
+                                                <span>View Semua Minggu</span>
+                                              </button>
+                                              <button
+                                                type="button"
+                                                onClick={() => handlePrintMonitoringMultiWeek(currentCourse, row, row.weeklyEvalsMap)}
+                                                className="px-3 py-1.5 bg-blue-700 hover:bg-blue-800 text-white rounded-xl text-[11px] font-bold flex items-center gap-1 shadow-xs"
+                                              >
+                                                <Download size={13} />
+                                                <span>Download / Print ({totalWeeksCount} Minggu)</span>
+                                              </button>
+                                            </div>
+                                          </div>
+
+                                          {/* Individual Week Breakdown Grid */}
+                                          {courseWeekConfigs.length > 0 && (
+                                            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-2 pt-2 border-t border-slate-100">
+                                              {courseWeekConfigs.map(wc => {
+                                                const wkEv = row.weeklyEvalsMap.get(wc.week);
+                                                const wkScored = Boolean(wkEv && wkEv.weeklyScores);
+                                                const wkTotal = wkEv?.weeklyScores?.total ?? 0;
+                                                const wkPct = wkScored ? Math.round((wkTotal / 12) * 100) : 0;
+                                                const wkGrade = wkScored ? calculateUTeMGrade(wkPct).grade : '-';
+
+                                                return (
+                                                  <div
+                                                    key={wc.week}
+                                                    className={`p-2.5 rounded-xl border flex flex-col justify-between gap-2 ${
+                                                      wkEv?.status === 'verified_by_lecturer'
+                                                        ? 'bg-emerald-50/50 border-emerald-200'
+                                                        : wkEv?.status === 'submitted_by_trainer'
+                                                        ? 'bg-amber-50/50 border-amber-200'
+                                                        : wkScored
+                                                        ? 'bg-blue-50/40 border-blue-200'
+                                                        : 'bg-slate-50/70 border-slate-200'
+                                                    }`}
+                                                  >
+                                                    <div>
+                                                      <div className="flex items-center justify-between gap-1">
+                                                        <span className="font-mono font-black text-[11px] text-slate-900">
+                                                          Minggu {wc.week}
+                                                        </span>
+                                                        <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded ${
+                                                          wkEv?.status === 'verified_by_lecturer'
+                                                            ? 'bg-emerald-100 text-emerald-800'
+                                                            : wkEv?.status === 'submitted_by_trainer'
+                                                            ? 'bg-amber-100 text-amber-900'
+                                                            : wkScored
+                                                            ? 'bg-blue-100 text-blue-800'
+                                                            : 'bg-slate-200 text-slate-600'
+                                                        }`}>
+                                                          {wkEv?.status === 'verified_by_lecturer'
+                                                            ? 'Disahkan'
+                                                            : wkEv?.status === 'submitted_by_trainer'
+                                                            ? 'Dihantar JI'
+                                                            : wkScored
+                                                            ? 'Draf'
+                                                            : 'Belum'}
+                                                        </span>
+                                                      </div>
+                                                      <div className="text-[10px] text-slate-600 line-clamp-1 mt-0.5" title={wc.taskTitle}>
+                                                        {wc.taskTitle}
+                                                      </div>
+                                                      <div className="text-[11px] font-black text-indigo-900 mt-1">
+                                                        {wkScored ? `${wkTotal}/12 (${wkPct}% • ${wkGrade})` : 'Belum Dinilai'}
+                                                      </div>
+                                                    </div>
+
+                                                    <div className="flex items-center gap-1 pt-1 border-t border-slate-200/70">
+                                                      <button
+                                                        type="button"
+                                                        onClick={() => {
+                                                          if (wkEv) {
+                                                            handleOpenReviewModal(wkEv);
+                                                          } else {
+                                                            setSelectedWeeklyStudentMatric(row.studentMatric || row.studentId);
+                                                            setSelectedWeeklyCourseCode(currentCourse.courseCode);
+                                                            setActiveTab('weeklyAssessment');
+                                                          }
+                                                        }}
+                                                        className="flex-1 px-2 py-1 bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 rounded-lg text-[10px] font-bold flex items-center justify-center gap-1"
+                                                        title={`Lihat penilaian Minggu ${wc.week}`}
+                                                      >
+                                                        <Eye size={11} />
+                                                        <span>View</span>
+                                                      </button>
+                                                      <button
+                                                        type="button"
+                                                        onClick={() => handlePrintMonitoringSingleWeek(currentCourse, row, wc, wkEv)}
+                                                        className="flex-1 px-2 py-1 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-[10px] font-bold flex items-center justify-center gap-1"
+                                                        title={`Cetak / Muat Turun PDF Minggu ${wc.week}`}
+                                                      >
+                                                        <Printer size={11} />
+                                                        <span>PDF</span>
+                                                      </button>
+                                                    </div>
+                                                  </div>
+                                                );
+                                              })}
+                                            </div>
+                                          )}
+                                        </div>
+
+                                        {/* 2 & 3. SOFT SKILLS + COMPREHENSIVE FORMS SIDE-BY-SIDE */}
+                                        <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                                          {/* 2. Borang Penilaian Soft Skills */}
+                                          <div className="bg-white rounded-2xl border border-emerald-200/90 p-4 shadow-2xs flex flex-col justify-between gap-3">
+                                            <div className="space-y-1.5">
+                                              <div className="flex flex-wrap items-center gap-1.5">
+                                                <span className="text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-md bg-emerald-700 text-white">
+                                                  2. Borang Soft Skills ({courseSoftSkillsSpec.part?.weightagePercent || 20}%)
+                                                </span>
+                                                <span className={`text-[10px] font-bold px-2 py-0.5 rounded-md ${
+                                                  row.softSkillsEval?.status === 'verified_by_lecturer'
+                                                    ? 'bg-emerald-100 text-emerald-800'
+                                                    : row.softSkillsEval?.status === 'submitted_by_trainer'
+                                                    ? 'bg-amber-100 text-amber-900'
+                                                    : row.softSkillsEval
+                                                    ? 'bg-blue-100 text-blue-800'
+                                                    : 'bg-slate-100 text-slate-500'
+                                                }`}>
+                                                  {row.softSkillsEval?.status === 'verified_by_lecturer'
+                                                    ? 'Disahkan Pensyarah'
+                                                    : row.softSkillsEval?.status === 'submitted_by_trainer'
+                                                    ? 'Menunggu Pengesahan'
+                                                    : row.softSkillsEval
+                                                    ? 'Draf Disimpan'
+                                                    : 'Belum Dinilai'}
+                                                </span>
+                                              </div>
+                                              <div className="text-xs font-bold text-slate-800">
+                                                {courseSoftSkillsSpec.part?.partTitle || 'Penilaian Kemahiran Insaniah (Soft Skills) Industri'}
+                                              </div>
+                                              <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                                                {row.softSkillsEval ? (
+                                                  <span className="font-black text-emerald-800">
+                                                    Skor: {row.softSkillsEval.softSkillsSubtotal}/{row.softSkillsEval.softSkillsMaxMarks || 24} ({row.softSkillsEval.totalScore}% • Gred {row.softSkillsEval.grade})
+                                                  </span>
+                                                ) : (
+                                                  <span className="text-slate-400 italic">Markah Soft Skills belum diisi</span>
+                                                )}
+                                                <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${hasSsTrainerSig ? 'bg-emerald-100 text-emerald-800 border border-emerald-300' : 'bg-slate-100 text-slate-500 border border-slate-200'}`}>
+                                                  {hasSsTrainerSig ? '✓ Sign JI' : 'Sign JI: Belum'}
+                                                </span>
+                                                <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${hasSsLecturerSig ? 'bg-emerald-100 text-emerald-800 border border-emerald-300' : 'bg-slate-100 text-slate-500 border border-slate-200'}`}>
+                                                  {hasSsLecturerSig ? '✓ Sign Pensyarah' : 'Sign Pensyarah: Belum'}
+                                                </span>
+                                              </div>
+                                            </div>
+
+                                            <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100">
+                                              <button
+                                                type="button"
+                                                onClick={() => {
+                                                  if (row.softSkillsEval) {
+                                                    handleOpenReviewModal(row.softSkillsEval);
+                                                  } else {
+                                                    setSelectedWeeklyStudentMatric(row.studentMatric || row.studentId);
+                                                    setSelectedWeeklyCourseCode(currentCourse.courseCode);
+                                                    setActiveTab('weeklyAssessment');
+                                                  }
+                                                }}
+                                                className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 rounded-xl text-[11px] font-bold flex items-center gap-1"
+                                              >
+                                                <Eye size={13} />
+                                                <span>View Borang</span>
+                                              </button>
+                                              <button
+                                                type="button"
+                                                onClick={() => handlePrintMonitoringSoftSkills(currentCourse, row, row.softSkillsEval)}
+                                                className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-[11px] font-bold flex items-center gap-1 shadow-xs"
+                                              >
+                                                <Download size={13} />
+                                                <span>Download / Print PDF Soft Skills</span>
+                                              </button>
+                                            </div>
+                                          </div>
+
+                                          {/* 3. Borang Penilaian Prestasi Industri Menyeluruh */}
+                                          <div className="bg-white rounded-2xl border border-indigo-200/90 p-4 shadow-2xs flex flex-col justify-between gap-3">
+                                            <div className="space-y-1.5">
+                                              <div className="flex flex-wrap items-center gap-1.5">
+                                                <span className="text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-md bg-indigo-700 text-white">
+                                                  3. Borang Penilaian Prestasi Menyeluruh
+                                                </span>
+                                                <span className={`text-[10px] font-bold px-2 py-0.5 rounded-md ${
+                                                  row.comprehensiveEval?.status === 'verified_by_lecturer'
+                                                    ? 'bg-emerald-100 text-emerald-800'
+                                                    : row.comprehensiveEval?.status === 'submitted_by_trainer'
+                                                    ? 'bg-amber-100 text-amber-900'
+                                                    : row.comprehensiveEval
+                                                    ? 'bg-blue-100 text-blue-800'
+                                                    : 'bg-slate-100 text-slate-500'
+                                                }`}>
+                                                  {row.comprehensiveEval?.status === 'verified_by_lecturer'
+                                                    ? 'Disahkan Pensyarah'
+                                                    : row.comprehensiveEval?.status === 'submitted_by_trainer'
+                                                    ? 'Menunggu Pengesahan'
+                                                    : row.comprehensiveEval
+                                                    ? 'Draf Disimpan'
+                                                    : 'Belum Dinilai'}
+                                                </span>
+                                              </div>
+                                              <div className="text-xs font-bold text-slate-800">
+                                                Borang Penilaian Keseluruhan Industri (Teknikal, Insaniah & Buku Log)
+                                              </div>
+                                              <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                                                {row.comprehensiveEval ? (
+                                                  <span className="font-black text-indigo-900">
+                                                    Skor: {row.comprehensiveEval.totalScore}/100 (Gred {row.comprehensiveEval.grade}) • T:{row.comprehensiveEval.technicalSubtotal} | I:{row.comprehensiveEval.softSkillsSubtotal} | L:{row.comprehensiveEval.logbookSubtotal}
+                                                  </span>
+                                                ) : (
+                                                  <span className="text-slate-400 italic">Borang penilaian menyeluruh belum dihantar</span>
+                                                )}
+                                                <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${hasCompTrainerSig ? 'bg-emerald-100 text-emerald-800 border border-emerald-300' : 'bg-slate-100 text-slate-500 border border-slate-200'}`}>
+                                                  {hasCompTrainerSig ? '✓ Sign JI' : 'Sign JI: Belum'}
+                                                </span>
+                                                <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${hasCompLecturerSig ? 'bg-emerald-100 text-emerald-800 border border-emerald-300' : 'bg-slate-100 text-slate-500 border border-slate-200'}`}>
+                                                  {hasCompLecturerSig ? '✓ Sign Pensyarah' : 'Sign Pensyarah: Belum'}
+                                                </span>
+                                              </div>
+                                            </div>
+
+                                            <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100">
+                                              {row.comprehensiveEval ? (
+                                                <>
+                                                  <button
+                                                    type="button"
+                                                    onClick={() => handleOpenReviewModal(row.comprehensiveEval!)}
+                                                    className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 rounded-xl text-[11px] font-bold flex items-center gap-1"
+                                                  >
+                                                    <Eye size={13} />
+                                                    <span>View Borang</span>
+                                                  </button>
+                                                  <button
+                                                    type="button"
+                                                    onClick={() => generateEvaluationPrint(row.comprehensiveEval!, language)}
+                                                    className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-[11px] font-bold flex items-center gap-1 shadow-xs"
+                                                  >
+                                                    <Download size={13} />
+                                                    <span>Download / Print PDF Menyeluruh</span>
+                                                  </button>
+                                                </>
+                                              ) : (
+                                                <button
+                                                  type="button"
+                                                  onClick={() => generateCourseRubricPrint(currentCourse.courseCode, language)}
+                                                  className="px-3 py-1.5 bg-white hover:bg-indigo-50 text-indigo-700 border border-indigo-200 rounded-xl text-[11px] font-bold flex items-center gap-1"
+                                                >
+                                                  <Printer size={13} />
+                                                  <span>Cetak Rubrik Rasmi Kursus</span>
+                                                </button>
+                                              )}
+                                            </div>
+                                          </div>
+                                        </div>
+                                      </div>
+                                    </td>
+                                  </tr>
+                                )}
+                              </React.Fragment>
                             );
                           })
                         )}
