@@ -1,5 +1,5 @@
 
-import { User, Company, Application, UserRole, AdConfig, UserActivity, Notification, WeeklyLogbook, DailyLogEntry, CourseLecturerAssignment, StudentEvaluation, EvaluationStatus, CourseAnnouncement, CourseAnnouncementReadReceipt, WBLMessage, WBLConversation, PsmCaseStudyWeeklyLog, PsmLogbookStatus, TrainerCV, TrainerCVStatus } from '../types';
+import { User, Company, Application, UserRole, AdConfig, UserActivity, Notification, WeeklyLogbook, DailyLogEntry, CourseLecturerAssignment, StudentEvaluation, EvaluationStatus, CourseAnnouncement, CourseAnnouncementReadReceipt, WBLMessage, WBLConversation, PsmCaseStudyWeeklyLog, PsmLogbookStatus, TrainerCV, TrainerCVStatus, EvaluationSignatureScope, PersistedFormSignature } from '../types';
 import { COORDINATOR_ACCOUNT, DEFAULT_WBL_COURSES, calculateUTeMGrade } from '../constants';
 import { initializeApp, getApps, getApp } from 'firebase/app';
 import { getFirestore, collection, doc, setDoc, updateDoc, deleteDoc, onSnapshot, query, writeBatch, getDoc, getDocs } from 'firebase/firestore';
@@ -49,7 +49,8 @@ const STORAGE_KEYS = {
   WBL_CONVERSATIONS: 'wbl_conversations',
   WBL_MESSAGES: 'wbl_messages',
   PSM_CASE_STUDY_LOGS: 'wbl_psm_case_study_logs',
-  TRAINER_CVS: 'wbl_trainer_cvs'
+  TRAINER_CVS: 'wbl_trainer_cvs',
+  EVALUATION_SIGNATURES: 'wbl_evaluation_signatures'
 };
 
 const firebaseConfig = {
@@ -74,6 +75,7 @@ let inMemoryConversations: WBLConversation[] = [];
 let inMemoryMessages: WBLMessage[] = [];
 let inMemoryPsmLogs: PsmCaseStudyWeeklyLog[] = [];
 let inMemoryTrainerCVs: TrainerCV[] = [];
+let inMemoryEvaluationSignatures: PersistedFormSignature[] = [];
 
 const stripHeavyFields = (obj: any): any => {
   if (!obj || typeof obj !== 'object') return obj;
@@ -542,6 +544,9 @@ const setupRealtimeListeners = () => {
         } else if (colName === 'trainer_cvs') {
           inMemoryTrainerCVs = data as TrainerCV[];
           safeSaveLocalStorage(storageKey, data);
+        } else if (colName === 'evaluation_signatures') {
+          inMemoryEvaluationSignatures = data as PersistedFormSignature[];
+          safeSaveLocalStorage(storageKey, data);
         } else {
           safeSaveLocalStorage(storageKey, data);
         }
@@ -576,6 +581,7 @@ const setupRealtimeListeners = () => {
   syncCollection('wbl_messages', STORAGE_KEYS.WBL_MESSAGES);
   syncCollection('psm_case_study_logs', STORAGE_KEYS.PSM_CASE_STUDY_LOGS);
   syncCollection('trainer_cvs', STORAGE_KEYS.TRAINER_CVS);
+  syncCollection('evaluation_signatures', STORAGE_KEYS.EVALUATION_SIGNATURES);
   
   const unsubAd = onSnapshot(doc(db, 'settings', 'ad_config'), (snapshot) => {
     if (snapshot.exists()) {
@@ -3858,11 +3864,20 @@ export const StorageService = {
       logbookSubtotal = 0;
     }
 
+    const sigScope: EvaluationSignatureScope = isSoftSkills ? 'soft_skills' : isWeekly ? 'weekly' : 'comprehensive';
+    const existingFormSig = StorageService.getFormSignatures({
+      studentId: evalData.studentId,
+      studentMatric: evalData.studentMatric,
+      courseCode: evalData.courseCode,
+      scope: sigScope
+    });
+
     let saved: StudentEvaluation;
 
     if (existingIdx !== -1) {
+      const prev = all[existingIdx];
       saved = {
-        ...all[existingIdx],
+        ...prev,
         ...evalData,
         evaluationType: isSoftSkills ? 'soft_skills' : isWeekly ? 'weekly' : (evalData.evaluationType || 'comprehensive'),
         scores,
@@ -3871,6 +3886,8 @@ export const StorageService = {
         logbookSubtotal,
         totalScore,
         grade,
+        trainerSignature: evalData.trainerSignature || prev.trainerSignature || existingFormSig?.trainerSignature,
+        lecturerSignature: evalData.lecturerSignature || prev.lecturerSignature || existingFormSig?.lecturerSignature,
         updatedAt: now
       };
       all[existingIdx] = saved;
@@ -3914,8 +3931,8 @@ export const StorageService = {
         grade,
         trainerComments: evalData.trainerComments || '',
         trainerRecommendation: evalData.trainerRecommendation || '',
-        trainerSignature: evalData.trainerSignature,
-        lecturerSignature: evalData.lecturerSignature,
+        trainerSignature: evalData.trainerSignature || existingFormSig?.trainerSignature,
+        lecturerSignature: evalData.lecturerSignature || existingFormSig?.lecturerSignature,
         status: evalData.status || 'draft',
         createdAt: now,
         updatedAt: now
@@ -3933,6 +3950,34 @@ export const StorageService = {
       } catch (e) {
         console.warn('Firebase evaluation sync notice:', e);
       }
+    }
+
+    // Mirror signatures to canonical evaluation_signatures store so Coordinator always sees persisted signatures
+    if (saved.trainerSignature) {
+      await StorageService.saveEvaluationSignature({
+        evaluationId: saved.id,
+        studentId: saved.studentId,
+        studentMatric: saved.studentMatric,
+        courseCode: saved.courseCode,
+        scope: sigScope,
+        weekNumber: saved.weekNumber,
+        role: 'trainer',
+        signatureDataUrl: saved.trainerSignature,
+        signerName: saved.trainerName
+      });
+    }
+    if (saved.lecturerSignature) {
+      await StorageService.saveEvaluationSignature({
+        evaluationId: saved.id,
+        studentId: saved.studentId,
+        studentMatric: saved.studentMatric,
+        courseCode: saved.courseCode,
+        scope: sigScope,
+        weekNumber: saved.weekNumber,
+        role: 'lecturer',
+        signatureDataUrl: saved.lecturerSignature,
+        signerName: saved.verifiedByLecturerName || saved.lecturerName
+      });
     }
 
     return saved;
@@ -4000,13 +4045,28 @@ export const StorageService = {
     const target = all.find(e => e.id === id);
     if (!target) throw new Error('Borang penilaian tidak ditemui.');
 
+    const sigScope: EvaluationSignatureScope =
+      target.evaluationType === 'soft_skills'
+        ? 'soft_skills'
+        : (target.evaluationType === 'weekly' || (target.weekNumber !== undefined && target.weekNumber !== null))
+        ? 'weekly'
+        : 'comprehensive';
+
+    const existingFormSig = StorageService.getFormSignatures({
+      studentId: target.studentId,
+      studentMatric: target.studentMatric,
+      courseCode: target.courseCode,
+      scope: sigScope
+    });
+
     const now = new Date().toISOString();
     const updated: StudentEvaluation = {
       ...target,
       status: 'verified_by_lecturer',
       lecturerComments: verification.lecturerComments || target.lecturerComments,
       verifiedByLecturerName: verification.verifiedByLecturerName,
-      lecturerSignature: verification.lecturerSignature !== undefined ? verification.lecturerSignature : target.lecturerSignature,
+      lecturerSignature: verification.lecturerSignature || target.lecturerSignature || existingFormSig?.lecturerSignature,
+      trainerSignature: target.trainerSignature || existingFormSig?.trainerSignature,
       verifiedAt: now,
       updatedAt: now,
       revisionNotes: undefined
@@ -4023,6 +4083,20 @@ export const StorageService = {
       } catch (e) {
         console.warn('Firebase evaluation verify notice:', e);
       }
+    }
+
+    if (updated.lecturerSignature) {
+      await StorageService.saveEvaluationSignature({
+        evaluationId: updated.id,
+        studentId: updated.studentId,
+        studentMatric: updated.studentMatric,
+        courseCode: updated.courseCode,
+        scope: sigScope,
+        weekNumber: updated.weekNumber,
+        role: 'lecturer',
+        signatureDataUrl: updated.lecturerSignature,
+        signerName: verification.verifiedByLecturerName
+      });
     }
 
     // Send notification to student
@@ -4121,6 +4195,204 @@ export const StorageService = {
     safeSaveLocalStorage(STORAGE_KEYS.EVALUATIONS, all);
     notifyListeners();
     if (db) await deleteDoc(doc(db, 'student_evaluations', id));
+  },
+
+  // ==================== PERSISTENT FORM DIGITAL SIGNATURES ====================
+  getEvaluationSignatures: (): PersistedFormSignature[] => {
+    if (inMemoryEvaluationSignatures.length > 0) return inMemoryEvaluationSignatures;
+    try {
+      const raw = localStorage.getItem(STORAGE_KEYS.EVALUATION_SIGNATURES);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          inMemoryEvaluationSignatures = parsed;
+          return parsed;
+        }
+      }
+    } catch {}
+    return [];
+  },
+
+  getFormSignatures: (params: {
+    studentId?: string;
+    studentMatric?: string;
+    courseCode: string;
+    scope: EvaluationSignatureScope;
+  }): PersistedFormSignature | undefined => {
+    const list = StorageService.getEvaluationSignatures();
+    const normCourse = (params.courseCode || '').replace(/\(i\)/gi, '').replace(/\s+/g, '').trim().toUpperCase();
+    const normMat = normalizeMatric(params.studentMatric || '');
+    const sid = (params.studentId || '').trim();
+
+    const exact = list.find(item => {
+      const itemCourse = (item.courseCode || '').replace(/\(i\)/gi, '').replace(/\s+/g, '').trim().toUpperCase();
+      if (itemCourse !== normCourse || item.scope !== params.scope) return false;
+      const itemMat = normalizeMatric(item.studentMatric || '');
+      const matchMat = Boolean(normMat && itemMat && itemMat === normMat);
+      const matchId = Boolean(sid && item.studentId && item.studentId === sid);
+      return matchMat || matchId;
+    });
+
+    if (exact) return exact;
+
+    // Fallback: resolve from existing student_evaluations matching the same student, course & scope
+    const evals = StorageService.getEvaluations().filter(e => {
+      const eCourse = (e.courseCode || '').replace(/\(i\)/gi, '').replace(/\s+/g, '').trim().toUpperCase();
+      if (eCourse !== normCourse) return false;
+      const eMat = normalizeMatric(e.studentMatric || '');
+      const matchMat = Boolean(normMat && eMat && eMat === normMat);
+      const matchId = Boolean(sid && e.studentId && e.studentId === sid);
+      if (!matchMat && !matchId) return false;
+      if (params.scope === 'soft_skills') return e.evaluationType === 'soft_skills';
+      if (params.scope === 'weekly') return e.evaluationType !== 'soft_skills' && (e.evaluationType === 'weekly' || (e.weekNumber !== undefined && e.weekNumber !== null));
+      return e.evaluationType !== 'soft_skills' && e.evaluationType !== 'weekly' && !e.weekNumber;
+    });
+
+    const trainerSigEval = evals.find(e => Boolean(e.trainerSignature));
+    const lecturerSigEval = evals.find(e => Boolean(e.lecturerSignature));
+    if (!trainerSigEval && !lecturerSigEval) return undefined;
+
+    return {
+      id: `derived_${normMat || sid}_${normCourse}_${params.scope}`,
+      studentId: sid || trainerSigEval?.studentId || lecturerSigEval?.studentId || '',
+      studentMatric: params.studentMatric || trainerSigEval?.studentMatric || lecturerSigEval?.studentMatric || '',
+      courseCode: params.courseCode,
+      scope: params.scope,
+      trainerSignature: trainerSigEval?.trainerSignature,
+      trainerName: trainerSigEval?.trainerName,
+      lecturerSignature: lecturerSigEval?.lecturerSignature,
+      lecturerName: lecturerSigEval?.verifiedByLecturerName || lecturerSigEval?.lecturerName,
+      updatedAt: trainerSigEval?.updatedAt || lecturerSigEval?.updatedAt || new Date().toISOString()
+    };
+  },
+
+  saveEvaluationSignature: async (params: {
+    evaluationId?: string;
+    studentId?: string;
+    studentMatric?: string;
+    courseCode: string;
+    scope: EvaluationSignatureScope;
+    weekNumber?: number;
+    role: 'trainer' | 'lecturer';
+    signatureDataUrl: string | null;
+    signerName?: string;
+  }): Promise<PersistedFormSignature> => {
+    const now = new Date().toISOString();
+    const normCourse = (params.courseCode || '').replace(/\(i\)/gi, '').replace(/\s+/g, '').trim().toUpperCase();
+    const normMat = normalizeMatric(params.studentMatric || '');
+    const sid = (params.studentId || '').trim();
+    const docKeyStudent = (normMat || sid || 'STUDENT').replace(/[^A-Z0-9_-]/gi, '_');
+    const docKeyCourse = (normCourse || 'COURSE').replace(/[^A-Z0-9_-]/gi, '_');
+    const docId = `sig_${docKeyStudent}_${docKeyCourse}_${params.scope}`;
+
+    const allSigs = [...StorageService.getEvaluationSignatures()];
+    const existingIdx = allSigs.findIndex(item => {
+      if (item.id === docId) return true;
+      const itemCourse = (item.courseCode || '').replace(/\(i\)/gi, '').replace(/\s+/g, '').trim().toUpperCase();
+      if (itemCourse !== normCourse || item.scope !== params.scope) return false;
+      const itemMat = normalizeMatric(item.studentMatric || '');
+      return Boolean((normMat && itemMat === normMat) || (sid && item.studentId === sid));
+    });
+
+    const prev: PersistedFormSignature = existingIdx !== -1
+      ? allSigs[existingIdx]
+      : {
+          id: docId,
+          studentId: sid,
+          studentMatric: params.studentMatric || '',
+          courseCode: params.courseCode,
+          scope: params.scope,
+          updatedAt: now
+        };
+
+    const nextSig: PersistedFormSignature = {
+      ...prev,
+      id: prev.id || docId,
+      studentId: sid || prev.studentId,
+      studentMatric: params.studentMatric || prev.studentMatric,
+      courseCode: params.courseCode || prev.courseCode,
+      scope: params.scope,
+      updatedAt: now
+    };
+
+    if (params.role === 'trainer') {
+      nextSig.trainerSignature = params.signatureDataUrl || undefined;
+      if (params.signerName) nextSig.trainerName = params.signerName;
+      nextSig.trainerSignedAt = params.signatureDataUrl ? now : undefined;
+    } else {
+      nextSig.lecturerSignature = params.signatureDataUrl || undefined;
+      if (params.signerName) nextSig.lecturerName = params.signerName;
+      nextSig.lecturerSignedAt = params.signatureDataUrl ? now : undefined;
+    }
+
+    if (existingIdx !== -1) {
+      allSigs[existingIdx] = nextSig;
+    } else {
+      allSigs.push(nextSig);
+    }
+
+    inMemoryEvaluationSignatures = [...allSigs];
+    safeSaveLocalStorage(STORAGE_KEYS.EVALUATION_SIGNATURES, allSigs);
+
+    if (db) {
+      try {
+        await setDoc(doc(db, 'evaluation_signatures', nextSig.id), sanitizeForFirebase(nextSig), { merge: true });
+      } catch (e) {
+        console.warn('Firebase evaluation signature sync notice:', e);
+      }
+    }
+
+    // Also propagate signature onto matching student_evaluations documents so every form record stays permanently signed
+    const allEvals = StorageService.getEvaluations();
+    const updatedEvalIds: StudentEvaluation[] = [];
+    const nextEvals = allEvals.map(ev => {
+      const evCourse = (ev.courseCode || '').replace(/\(i\)/gi, '').replace(/\s+/g, '').trim().toUpperCase();
+      const evMat = normalizeMatric(ev.studentMatric || '');
+      const matchStudent = Boolean((normMat && evMat && evMat === normMat) || (sid && ev.studentId && ev.studentId === sid));
+      const matchIdDirect = Boolean(params.evaluationId && ev.id === params.evaluationId);
+
+      let matchesTarget = false;
+      if (params.scope === 'weekly') {
+        const isEvWeekly = ev.evaluationType !== 'soft_skills' && (ev.evaluationType === 'weekly' || (ev.weekNumber !== undefined && ev.weekNumber !== null));
+        matchesTarget = matchIdDirect || (matchStudent && evCourse === normCourse && isEvWeekly);
+      } else if (params.scope === 'soft_skills') {
+        matchesTarget = matchIdDirect || (matchStudent && evCourse === normCourse && ev.evaluationType === 'soft_skills');
+      } else {
+        const isEvComp = ev.evaluationType !== 'soft_skills' && ev.evaluationType !== 'weekly' && !ev.weekNumber;
+        matchesTarget = matchIdDirect || (matchStudent && evCourse === normCourse && isEvComp);
+      }
+
+      if (!matchesTarget) return ev;
+
+      const updatedEv: StudentEvaluation = {
+        ...ev,
+        ...(params.role === 'trainer'
+          ? { trainerSignature: params.signatureDataUrl || undefined }
+          : { lecturerSignature: params.signatureDataUrl || undefined }),
+        updatedAt: now
+      };
+      updatedEvalIds.push(updatedEv);
+      return updatedEv;
+    });
+
+    if (updatedEvalIds.length > 0) {
+      inMemoryEvaluations = [...nextEvals];
+      safeSaveLocalStorage(STORAGE_KEYS.EVALUATIONS, nextEvals);
+      if (db) {
+        await Promise.all(
+          updatedEvalIds.map(async (ev) => {
+            try {
+              await setDoc(doc(db, 'student_evaluations', ev.id), sanitizeForFirebase(ev), { merge: true });
+            } catch (e) {
+              console.warn('Firebase evaluation signature propagation notice:', e);
+            }
+          })
+        );
+      }
+    }
+
+    notifyListeners();
+    return nextSig;
   },
 
   // ==================== COURSE ANNOUNCEMENTS MODULE ====================

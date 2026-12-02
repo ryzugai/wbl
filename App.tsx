@@ -86,6 +86,52 @@ function App() {
     StorageService.autoEnrollPlacedStudentsAllCourses({ notifyNew: false }).catch(() => {});
   }, [users.length, applications.length]);
 
+  // Terima & simpan kekal tandatangan digital daripada tetingkap cetakan/PDF (JI & Pensyarah) supaya kekal untuk Penyelaras
+  useEffect(() => {
+    const handlePrintWindowSignature = async (event: MessageEvent) => {
+      if (event.origin !== window.location.origin) return;
+      const payload = event.data;
+      if (!payload || payload.type !== 'WBL_SAVE_EVALUATION_SIGNATURE') return;
+      const ctx = payload.context;
+      const role = payload.role;
+      const sigUrl = payload.signatureDataUrl;
+      if (!ctx || !ctx.courseCode || (role !== 'trainer' && role !== 'lecturer')) return;
+      if (sigUrl !== null && sigUrl !== undefined && (typeof sigUrl !== 'string' || !sigUrl.startsWith('data:image/'))) return;
+
+      const activeUser = StorageService.getCurrentUser();
+      const signerName =
+        role === 'trainer'
+          ? (activeUser?.role === UserRole.TRAINER ? activeUser.name : ctx.trainerName)
+          : (activeUser && activeUser.role !== UserRole.TRAINER ? activeUser.name : ctx.lecturerName);
+
+      try {
+        await StorageService.saveEvaluationSignature({
+          evaluationId: ctx.evaluationId,
+          studentId: ctx.studentId,
+          studentMatric: ctx.studentMatric,
+          courseCode: ctx.courseCode,
+          scope: ctx.scope || 'weekly',
+          weekNumber: ctx.weekNumber,
+          role,
+          signatureDataUrl: sigUrl || null,
+          signerName
+        });
+        if (sigUrl) {
+          toast.success(
+            role === 'trainer'
+              ? 'Tandatangan Jurulatih Industri disimpan kekal dalam borang untuk Penyelaras.'
+              : 'Tandatangan Pensyarah disimpan kekal dalam borang untuk Penyelaras.'
+          );
+        }
+      } catch (err) {
+        console.error('Gagal menyimpan tandatangan digital borang:', err);
+      }
+    };
+
+    window.addEventListener('message', handlePrintWindowSignature);
+    return () => window.removeEventListener('message', handlePrintWindowSignature);
+  }, []);
+
   const handleLogin = (user: User) => {
     setCurrentUser(user);
     setCurrentView('dashboard');

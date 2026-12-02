@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { User, Application, UserRole, StudentEvaluation, CourseLecturerAssignment, EvaluationStatus, WeeklyLogbook } from '../types';
+import { User, Application, UserRole, StudentEvaluation, CourseLecturerAssignment, EvaluationStatus, WeeklyLogbook, PersistedFormSignature } from '../types';
 import { StorageService } from '../services/storage';
 import { DEFAULT_WBL_COURSES, calculateUTeMGrade } from '../constants';
 import { 
@@ -216,10 +216,13 @@ export const StudentEvaluationPage: React.FC<StudentEvaluationPageProps> = ({
   const [editingAssignment, setEditingAssignment] = useState<Partial<CourseLecturerAssignment> | null>(null);
   const [isAssignModalOpen, setIsAssignModalOpen] = useState(false);
 
+  const [formSignatures, setFormSignatures] = useState<PersistedFormSignature[]>([]);
+
   // Reload data
   const loadData = () => {
     setEvaluations(StorageService.getEvaluations());
     setCourseAssignments(StorageService.getCourseAssignments());
+    setFormSignatures(StorageService.getEvaluationSignatures());
   };
 
   useEffect(() => {
@@ -604,9 +607,11 @@ export const StudentEvaluationPage: React.FC<StudentEvaluationPageProps> = ({
   const handleVerifyWeeklyEvaluation = async (evaluationId: string, comments?: string) => {
     setIsSaving(true);
     try {
+      const savedLecSig = getSavedUserSignature(currentUser.id) || currentUser.digital_signature;
       await StorageService.verifyEvaluationByLecturer(evaluationId, {
         lecturerComments: comments || 'Markah penilaian hasil kerja mingguan disahkan memenuhi sukatan kursus WBL oleh pensyarah kursus.',
-        verifiedByLecturerName: currentUser.name
+        verifiedByLecturerName: currentUser.name,
+        lecturerSignature: savedLecSig
       });
       loadData();
       setIsWeeklyModalOpen(false);
@@ -1046,9 +1051,28 @@ export const StudentEvaluationPage: React.FC<StudentEvaluationPageProps> = ({
 
   // Open Lecturer Review Modal
   const handleOpenReviewModal = (evaluation: StudentEvaluation) => {
-    setReviewingEvaluation(evaluation);
+    const scope = evaluation.evaluationType === 'soft_skills'
+      ? 'soft_skills'
+      : (evaluation.evaluationType === 'weekly' || evaluation.weekNumber)
+      ? 'weekly'
+      : 'comprehensive';
+    const persisted = StorageService.getFormSignatures({
+      studentId: evaluation.studentId,
+      studentMatric: evaluation.studentMatric,
+      courseCode: evaluation.courseCode,
+      scope
+    });
+    setReviewingEvaluation({
+      ...evaluation,
+      trainerSignature: evaluation.trainerSignature || persisted?.trainerSignature,
+      lecturerSignature: evaluation.lecturerSignature || persisted?.lecturerSignature
+    });
     setLecturerCommentsInput(evaluation.lecturerComments || '');
-    setLecturerSignatureInput(evaluation.lecturerSignature || getSavedUserSignature(currentUser.id) || currentUser.digital_signature);
+    setLecturerSignatureInput(
+      evaluation.lecturerSignature ||
+      persisted?.lecturerSignature ||
+      (isLecturer ? (getSavedUserSignature(currentUser.id) || currentUser.digital_signature) : undefined)
+    );
     setRevisionNotesInput(evaluation.revisionNotes || '');
     setIsRevisionMode(false);
   };
@@ -2012,6 +2036,23 @@ export const StudentEvaluationPage: React.FC<StudentEvaluationPageProps> = ({
               ? ((totalMarksAccumulated / (totalEvaluatedWeeks * 12)) * jiComponentMax).toFixed(1)
               : '0.0';
 
+            const weeklySavedSigs = formSignatures.length >= 0
+              ? StorageService.getFormSignatures({
+                  studentId: currentSelectedStudent.studentId,
+                  studentMatric: currentSelectedStudent.studentMatric,
+                  courseCode: selectedWeeklyCourseCode,
+                  scope: 'weekly'
+                })
+              : undefined;
+            const hasWeeklyTrainerSig = Boolean(
+              weeklySavedSigs?.trainerSignature ||
+              weekConfigs.some(wc => Boolean(studentWeeklyEvalsMap.get(wc.week)?.trainerSignature))
+            );
+            const hasWeeklyLecturerSig = Boolean(
+              weeklySavedSigs?.lecturerSignature ||
+              weekConfigs.some(wc => Boolean(studentWeeklyEvalsMap.get(wc.week)?.lecturerSignature))
+            );
+
             return (
               <div className="bg-gradient-to-r from-blue-50 via-indigo-50 to-slate-50 border border-blue-200/80 p-5 rounded-3xl shadow-xs">
                 <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 mb-4 pb-3 border-b border-blue-200/60">
@@ -2026,8 +2067,14 @@ export const StudentEvaluationPage: React.FC<StudentEvaluationPageProps> = ({
                       <h4 className="text-base font-black text-slate-900">
                         {currentSelectedStudent.studentName} ({currentSelectedStudent.studentMatric})
                       </h4>
-                      <div className="text-xs text-slate-600 font-medium">
-                        {currentSelectedStudent.companyName} • Jurulatih: <strong>{currentUser.name}</strong>
+                      <div className="text-xs text-slate-600 font-medium flex flex-wrap items-center gap-2 mt-0.5">
+                        <span>{currentSelectedStudent.companyName} • Jurulatih: <strong>{weeklySavedSigs?.trainerName || currentUser.name}</strong></span>
+                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${hasWeeklyTrainerSig ? 'bg-emerald-100 text-emerald-800 border border-emerald-300' : 'bg-slate-100 text-slate-500 border border-slate-200'}`}>
+                          {hasWeeklyTrainerSig ? '✓ Sign JI Kekal' : 'Sign JI: Belum'}
+                        </span>
+                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${hasWeeklyLecturerSig ? 'bg-emerald-100 text-emerald-800 border border-emerald-300' : 'bg-slate-100 text-slate-500 border border-slate-200'}`}>
+                          {hasWeeklyLecturerSig ? '✓ Sign Pensyarah Kekal' : 'Sign Pensyarah: Belum'}
+                        </span>
                       </div>
                     </div>
                   </div>
@@ -2133,6 +2180,17 @@ export const StudentEvaluationPage: React.FC<StudentEvaluationPageProps> = ({
               Boolean(studentSoftSkillsEval && studentSoftSkillsEval.status === 'submitted_by_trainer') &&
               canUserVerifyCourse(selectedWeeklyCourseCode);
 
+            const ssSavedSigs = formSignatures.length >= 0
+              ? StorageService.getFormSignatures({
+                  studentId: currentSelectedStudent.studentId,
+                  studentMatric: currentSelectedStudent.studentMatric,
+                  courseCode: selectedWeeklyCourseCode,
+                  scope: 'soft_skills'
+                })
+              : undefined;
+            const hasSoftTrainerSig = Boolean(studentSoftSkillsEval?.trainerSignature || ssSavedSigs?.trainerSignature);
+            const hasSoftLecturerSig = Boolean(studentSoftSkillsEval?.lecturerSignature || ssSavedSigs?.lecturerSignature);
+
             return (
               <div className="bg-gradient-to-r from-emerald-50 via-teal-50/70 to-white border border-emerald-200/90 p-5 rounded-3xl shadow-xs">
                 <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4">
@@ -2160,6 +2218,12 @@ export const StudentEvaluationPage: React.FC<StudentEvaluationPageProps> = ({
                           Belum Dinilai ({ssCriteria.length} Kriteria • Maks {ssMaxMarks} Markah)
                         </span>
                       )}
+                      <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${hasSoftTrainerSig ? 'bg-emerald-100 text-emerald-800 border border-emerald-300' : 'bg-white text-slate-500 border border-slate-200'}`}>
+                        {hasSoftTrainerSig ? '✓ Sign JI Kekal' : 'Sign JI: Belum'}
+                      </span>
+                      <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${hasSoftLecturerSig ? 'bg-emerald-100 text-emerald-800 border border-emerald-300' : 'bg-white text-slate-500 border border-slate-200'}`}>
+                        {hasSoftLecturerSig ? '✓ Sign Pensyarah Kekal' : 'Sign Pensyarah: Belum'}
+                      </span>
                     </div>
                     <h4 className="text-sm sm:text-base font-black text-slate-900">
                       {ssPart.partTitle}
@@ -2856,7 +2920,17 @@ export const StudentEvaluationPage: React.FC<StudentEvaluationPageProps> = ({
                                           </button>
                                           <button
                                             type="button"
-                                            onClick={() => generateEvaluationPrint(trEval, language)}
+                                            onClick={() => {
+                                              if (trEval.evaluationType === 'soft_skills') {
+                                                generateSoftSkillsAssessmentPrint(trEval, language);
+                                              } else if (trEval.evaluationType === 'weekly' || trEval.weekNumber) {
+                                                const wkList = UTEM_WEEKLY_ASSESSMENTS[trEval.courseCode] || [];
+                                                const wkCfg = wkList.find(w => w.week === trEval.weekNumber);
+                                                generateWeeklyStudentAssessmentPrint(trEval, wkCfg, language);
+                                              } else {
+                                                generateEvaluationPrint(trEval, language);
+                                              }
+                                            }}
                                             className="p-1.5 bg-white/20 hover:bg-white/30 text-white rounded-lg text-xs transition-colors"
                                             title="Cetak Borang Penilaian Rasmi"
                                           >
@@ -3135,7 +3209,7 @@ export const StudentEvaluationPage: React.FC<StudentEvaluationPageProps> = ({
                               {evalItem.lecturerName || 'Pensyarah Kursus FPTT'}
                             </div>
 
-                            <div className="mt-1">
+                            <div className="mt-1 flex flex-wrap items-center gap-1">
                               {isVerified ? (
                                 <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-black bg-emerald-100 text-emerald-800">
                                   <CheckCircle2 size={11} className="text-emerald-600" />
@@ -3156,6 +3230,38 @@ export const StudentEvaluationPage: React.FC<StudentEvaluationPageProps> = ({
                                   <span>{language === 'ms' ? 'Draf' : 'Draft'}</span>
                                 </span>
                               )}
+
+                              {(() => {
+                                const rowScope = evalItem.evaluationType === 'soft_skills'
+                                  ? 'soft_skills'
+                                  : (evalItem.evaluationType === 'weekly' || evalItem.weekNumber)
+                                  ? 'weekly'
+                                  : 'comprehensive';
+                                const rowSig = formSignatures.length >= 0
+                                  ? StorageService.getFormSignatures({
+                                      studentId: evalItem.studentId,
+                                      studentMatric: evalItem.studentMatric,
+                                      courseCode: evalItem.courseCode,
+                                      scope: rowScope
+                                    })
+                                  : undefined;
+                                const hasTrSig = Boolean(evalItem.trainerSignature || rowSig?.trainerSignature);
+                                const hasLecSig = Boolean(evalItem.lecturerSignature || rowSig?.lecturerSignature);
+                                return (
+                                  <>
+                                    {hasTrSig && (
+                                      <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[9px] font-bold bg-blue-50 text-blue-700 border border-blue-200">
+                                        ✓ Sign JI
+                                      </span>
+                                    )}
+                                    {hasLecSig && (
+                                      <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[9px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                                        ✓ Sign Pensyarah
+                                      </span>
+                                    )}
+                                  </>
+                                );
+                              })()}
                             </div>
                           </td>
 
@@ -3747,15 +3853,26 @@ export const StudentEvaluationPage: React.FC<StudentEvaluationPageProps> = ({
                                       )
                                     )}
 
-                                    {isVerified && row.evaluation && (
+                                    {row.evaluation && (
                                       <button
                                         type="button"
-                                        onClick={() => generateEvaluationPrint(row.evaluation!, language)}
+                                        onClick={() => {
+                                          const ev = row.evaluation!;
+                                          if (ev.evaluationType === 'soft_skills') {
+                                            generateSoftSkillsAssessmentPrint(ev, language);
+                                          } else if (ev.evaluationType === 'weekly' || ev.weekNumber) {
+                                            const wkList = UTEM_WEEKLY_ASSESSMENTS[ev.courseCode] || [];
+                                            const wkCfg = wkList.find(w => w.week === ev.weekNumber);
+                                            generateWeeklyStudentAssessmentPrint(ev, wkCfg, language);
+                                          } else {
+                                            generateEvaluationPrint(ev, language);
+                                          }
+                                        }}
                                         className="px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-bold transition-all flex items-center gap-1"
-                                        title="Papar / Cetak Slip Rasmi UTeM"
+                                        title="Papar / Cetak / Muat Turun Borang Bertandatangan Rasmi UTeM"
                                       >
                                         <Printer size={13} />
-                                        <span>Slip</span>
+                                        <span>{isVerified ? 'Slip' : 'Cetak'}</span>
                                       </button>
                                     )}
 

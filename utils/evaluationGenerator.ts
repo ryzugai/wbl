@@ -1,6 +1,7 @@
-import { StudentEvaluation, User } from '../types';
+import { StudentEvaluation, User, EvaluationSignatureScope } from '../types';
 import { calculateUTeMGrade } from '../constants';
 import { UTEM_PORTFOLIO_SCHEMES, UTEM_WEEKLY_ASSESSMENTS, WeeklyAssessmentConfig, CourseAssessmentPart } from '../constants/utemWblRubrics';
+import { StorageService } from '../services/storage';
 
 const UTEM_LOGO_RELATIVE_PATH = '/assets/aistudio/LogoJawiUTeM_blue-011_dbc33ed6.png';
 
@@ -201,18 +202,31 @@ const getDigitalSignaturePrintStyles = (): string => `
   }
 `;
 
+export interface SignaturePersistContext {
+  evaluationId?: string;
+  studentId?: string;
+  studentMatric?: string;
+  courseCode: string;
+  scope: EvaluationSignatureScope;
+  weekNumber?: number;
+  trainerName?: string;
+  lecturerName?: string;
+}
+
 const renderSignatureSlotHtml = (
   slotId: string,
   roleLabel: string,
   initialDataUrl?: string,
-  syncGroup?: string
+  syncGroup?: string,
+  sigRole?: 'trainer' | 'lecturer'
 ): string => {
   const safeSrc = initialDataUrl && initialDataUrl.startsWith('data:image/') ? initialDataUrl : '';
   const safeRole = roleLabel.replace(/'/g, "\\'");
   const grp = syncGroup || '';
+  const inferredRole = sigRole || (grp === 'trainer' || grp === 'lecturer' ? grp : (slotId.includes('trainer') ? 'trainer' : slotId.includes('lecturer') ? 'lecturer' : ''));
   const syncSuffix = grp ? ' (Semua Minggu)' : '';
   return `
-    <div id="sig-slot-wrap-${slotId}" class="sig-digital-wrap" data-sig-slot="${slotId}" data-sig-group="${grp}">
+    <div id="sig-slot-wrap-${slotId}" class="sig-digital-wrap" data-sig-slot="${slotId}" data-sig-group="${grp}" data-sig-role="${inferredRole}">
       <div id="sig-display-${slotId}" class="sig-canvas-display">
         <img
           id="sig-img-${slotId}"
@@ -251,7 +265,9 @@ const renderSignatureSlotHtml = (
   `;
 };
 
-const getDigitalSignaturePrintScript = (): string => `
+const getDigitalSignaturePrintScript = (persistContext?: SignaturePersistContext): string => {
+  const serializedContext = persistContext ? JSON.stringify(persistContext).replace(/</g, '\\u003c') : 'null';
+  return `
   <div id="sig-toast" class="sig-toast sig-hide-print"></div>
   <div id="sig-modal-backdrop" class="sig-modal-backdrop sig-hide-print" style="display:none;">
     <div id="sig-modal-card" class="sig-modal-card">
@@ -438,7 +454,57 @@ const getDigitalSignaturePrintScript = (): string => `
         }
       }
 
+      var persistContext = ${serializedContext};
+
+      function resolveSigRole(slotId, syncGroup) {
+        if (syncGroup === 'trainer' || syncGroup === 'lecturer') return syncGroup;
+        if (slotId) {
+          var wrap = document.getElementById('sig-slot-wrap-' + slotId);
+          var attr = wrap ? wrap.getAttribute('data-sig-role') : '';
+          if (attr === 'trainer' || attr === 'lecturer') return attr;
+          if (slotId.indexOf('trainer') !== -1) return 'trainer';
+          if (slotId.indexOf('lecturer') !== -1) return 'lecturer';
+        }
+        return '';
+      }
+
+      function updateStatusBadge(role, hasSig) {
+        var badge = document.getElementById('sig-status-badge-' + role);
+        if (!badge) return;
+        if (hasSig) {
+          badge.style.background = '#059669';
+          badge.style.color = '#ffffff';
+          badge.textContent = role === 'trainer' ? '✓ Sign JI Kekal Disimpan' : '✓ Sign Pensyarah Kekal Disimpan';
+        } else {
+          badge.style.background = 'rgba(255,255,255,0.16)';
+          badge.style.color = '#e2e8f0';
+          badge.textContent = role === 'trainer' ? 'Sign JI: Belum' : 'Sign Pensyarah: Belum';
+        }
+      }
+
+      function persistSignatureToParent(slotId, syncGroup, dataUrl) {
+        var role = resolveSigRole(slotId, syncGroup);
+        if (!role) return false;
+        updateStatusBadge(role, Boolean(dataUrl));
+        if (!persistContext) return false;
+        try {
+          if (window.opener && !window.opener.closed) {
+            window.opener.postMessage({
+              type: 'WBL_SAVE_EVALUATION_SIGNATURE',
+              context: persistContext,
+              role: role,
+              signatureDataUrl: dataUrl || null
+            }, window.location.origin);
+            return true;
+          }
+        } catch (err) {
+          console.warn('Unable to post signature to opener:', err);
+        }
+        return false;
+      }
+
       function applySignatureToTarget(slotId, syncGroup, dataUrl, highlightAndScroll) {
+        var persisted = persistSignatureToParent(slotId, syncGroup, dataUrl);
         if (syncGroup) {
           var wraps = document.querySelectorAll('[data-sig-group="' + syncGroup + '"]');
           var count = 0;
@@ -451,14 +517,24 @@ const getDigitalSignaturePrintScript = (): string => `
             count++;
           }
           if (dataUrl && count > 1) {
-            showToast('✓ Tandatangan digital diterapkan secara automatik pada semua ' + count + ' ruangan penilaian!');
+            showToast(persisted
+              ? '✓ Tandatangan diterapkan ke semua ' + count + ' ruangan & disimpan kekal untuk Penyelaras!'
+              : '✓ Tandatangan digital diterapkan secara automatik pada semua ' + count + ' ruangan penilaian!');
           } else if (dataUrl) {
-            showToast('✓ Tandatangan digital berjaya diletakkan pada borang.');
+            showToast(persisted
+              ? '✓ Tandatangan digital berjaya disimpan kekal dalam borang untuk Penyelaras.'
+              : '✓ Tandatangan digital berjaya diletakkan pada borang.');
+          } else {
+            showToast(persisted ? 'Tandatangan dipadam & dikemaskini dalam borang.' : 'Tandatangan dipadam.');
           }
         } else if (slotId) {
           setSingleSlotSignature(slotId, dataUrl, highlightAndScroll, highlightAndScroll);
           if (dataUrl) {
-            showToast('✓ Tandatangan digital berjaya diletakkan pada borang.');
+            showToast(persisted
+              ? '✓ Tandatangan digital berjaya disimpan kekal dalam borang untuk Penyelaras.'
+              : '✓ Tandatangan digital berjaya diletakkan pada borang.');
+          } else {
+            showToast(persisted ? 'Tandatangan dipadam & dikemaskini dalam borang.' : 'Tandatangan dipadam.');
           }
         }
       }
@@ -572,6 +648,7 @@ const getDigitalSignaturePrintScript = (): string => `
     })();
   </script>
 `;
+};
 
 export const generateEvaluationPrint = (
   evaluation: StudentEvaluation,
@@ -1181,7 +1258,7 @@ export const generateEvaluationPrint = (
             <p style="font-size: 7.5pt; color: #4b5563; margin-top: 0;">
               Saya memperakui bahawa penilaian ini dibuat secara objektif berdasarkan prestasi harian sebenar pelajar di organisasi.
             </p>
-            ${renderSignatureSlotHtml('eval-trainer', 'Jurulatih Industri', evaluation.trainerSignature)}
+            ${renderSignatureSlotHtml('eval-trainer', 'Jurulatih Industri', evaluation.trainerSignature || StorageService.getFormSignatures({ studentId: evaluation.studentId, studentMatric: evaluation.studentMatric, courseCode: evaluation.courseCode, scope: 'comprehensive' })?.trainerSignature, undefined, 'trainer')}
             <div><strong>Nama:</strong> ${evaluation.trainerName}</div>
             <div><strong>Jawatan:</strong> ${evaluation.trainerPosition || 'Jurulatih Industri'}</div>
             <div><strong>Syarikat:</strong> ${evaluation.companyName}</div>
@@ -1197,7 +1274,7 @@ export const generateEvaluationPrint = (
             <p style="font-size: 7.5pt; color: #4b5563; margin-top: 0;">
               Saya telah menyemak dan menentusahkan markah penilaian industri ini bagi tujuan penggredan akademik kursus WBL.
             </p>
-            ${renderSignatureSlotHtml('eval-lecturer', 'Pensyarah Kursus', evaluation.lecturerSignature)}
+            ${renderSignatureSlotHtml('eval-lecturer', 'Pensyarah Kursus', evaluation.lecturerSignature || StorageService.getFormSignatures({ studentId: evaluation.studentId, studentMatric: evaluation.studentMatric, courseCode: evaluation.courseCode, scope: 'comprehensive' })?.lecturerSignature, undefined, 'lecturer')}
             <div><strong>Nama Pensyarah:</strong> ${evaluation.verifiedByLecturerName || evaluation.lecturerName || 'Pensyarah Kursus FPTT'}</div>
             <div><strong>Jawatan:</strong> Pensyarah Kursus / Penyelaras WBL</div>
             <div><strong>Fakulti:</strong> FPTT, UTeM</div>
@@ -1212,7 +1289,15 @@ export const generateEvaluationPrint = (
           Dokumen rasmi dijana melalui Sistem Pengurusan Work-Based Learning (WBL) Fakulti Pengurusan Teknologi dan Teknousahawanan, Universiti Teknikal Malaysia Melaka (UTeM).
         </div>
       </div>
-      ${getDigitalSignaturePrintScript()}
+      ${getDigitalSignaturePrintScript({
+        evaluationId: evaluation.id && !evaluation.id.startsWith('temp_') ? evaluation.id : undefined,
+        studentId: evaluation.studentId,
+        studentMatric: evaluation.studentMatric,
+        courseCode: evaluation.courseCode,
+        scope: 'comprehensive',
+        trainerName: evaluation.trainerName,
+        lecturerName: evaluation.verifiedByLecturerName || evaluation.lecturerName
+      })}
     </body>
     </html>
   `;
@@ -1897,7 +1982,7 @@ export const generateWeeklyStudentAssessmentPrint = (
           <div style="font-weight: bold; color: #1e3a8a; border-bottom: 1px solid #e2e8f0; padding-bottom: 4px; margin-bottom: 4px;">
             Tandatangan Jurulatih Industri (JI):
           </div>
-          ${renderSignatureSlotHtml('weekly-trainer', 'Jurulatih Industri', evaluation.trainerSignature)}
+          ${renderSignatureSlotHtml('weekly-trainer', 'Jurulatih Industri', evaluation.trainerSignature || StorageService.getFormSignatures({ studentId: evaluation.studentId, studentMatric: evaluation.studentMatric, courseCode: evaluation.courseCode, scope: 'weekly' })?.trainerSignature, undefined, 'trainer')}
           <div>Nama: <strong>${evaluation.trainerName}</strong></div>
           <div>Jawatan: ${evaluation.trainerPosition || 'Jurulatih Industri'}</div>
           <div>Tarikh: ${evaluation.submittedAt ? new Date(evaluation.submittedAt).toLocaleDateString('ms-MY') : new Date().toLocaleDateString('ms-MY')}</div>
@@ -1906,7 +1991,7 @@ export const generateWeeklyStudentAssessmentPrint = (
           <div style="font-weight: bold; color: #1e3a8a; border-bottom: 1px solid #e2e8f0; padding-bottom: 4px; margin-bottom: 4px;">
             Pengesahan Pensyarah Kursus / Fakulti (TPF):
           </div>
-          ${renderSignatureSlotHtml('weekly-lecturer', 'Pensyarah Kursus', evaluation.lecturerSignature)}
+          ${renderSignatureSlotHtml('weekly-lecturer', 'Pensyarah Kursus', evaluation.lecturerSignature || StorageService.getFormSignatures({ studentId: evaluation.studentId, studentMatric: evaluation.studentMatric, courseCode: evaluation.courseCode, scope: 'weekly' })?.lecturerSignature, undefined, 'lecturer')}
           <div>Nama: <strong>${evaluation.verifiedByLecturerName || evaluation.lecturerName || 'Pensyarah Kursus FPTT'}</strong></div>
           <div>Fakulti: FPTT, Universiti Teknikal Malaysia Melaka</div>
           <div>Status: <span style="color: #065f46; font-weight: bold;">${evaluation.status === 'verified_by_lecturer' ? 'Disahkan' : 'Dalam Tindakan'}</span></div>
@@ -1917,7 +2002,16 @@ export const generateWeeklyStudentAssessmentPrint = (
         <div>Borang Rasmi Pentaksiran Hasil Kerja Mingguan • FPTT UTeM</div>
         <div>Dicetak melalui Sistem Pengurusan WBL FPTT • ${new Date().toLocaleString('ms-MY')}</div>
       </div>
-      ${getDigitalSignaturePrintScript()}
+      ${getDigitalSignaturePrintScript({
+        evaluationId: evaluation.id && !evaluation.id.startsWith('temp_') ? evaluation.id : undefined,
+        studentId: evaluation.studentId,
+        studentMatric: evaluation.studentMatric,
+        courseCode: evaluation.courseCode,
+        scope: 'weekly',
+        weekNumber: evaluation.weekNumber,
+        trainerName: evaluation.trainerName,
+        lecturerName: evaluation.verifiedByLecturerName || evaluation.lecturerName
+      })}
     </body>
     </html>
   `;
@@ -2008,13 +2102,22 @@ export const generateMultiWeekAssessmentPrint = (params: MultiWeekPrintParams) =
   const originHref = getOriginHref();
   const totalWeeks = weekConfigs.length;
 
-  // Resolve initial trainer/lecturer signature from any evaluated week or fallback
+  // Resolve persisted trainer/lecturer signature from StorageService + evaluated weeks + fallback
+  const savedWeeklyFormSigs = StorageService.getFormSignatures({
+    studentId: student.studentId,
+    studentMatric: student.studentMatric,
+    courseCode: course.courseCode,
+    scope: 'weekly'
+  });
+
   const resolvedTrainerSig =
-    initialTrainerSignature ||
-    weekConfigs.map((w) => evaluationsByWeek[w.week]?.trainerSignature).find(Boolean);
+    savedWeeklyFormSigs?.trainerSignature ||
+    weekConfigs.map((w) => evaluationsByWeek[w.week]?.trainerSignature).find(Boolean) ||
+    initialTrainerSignature;
   const resolvedLecturerSig =
-    initialLecturerSignature ||
-    weekConfigs.map((w) => evaluationsByWeek[w.week]?.lecturerSignature).find(Boolean);
+    savedWeeklyFormSigs?.lecturerSignature ||
+    weekConfigs.map((w) => evaluationsByWeek[w.week]?.lecturerSignature).find(Boolean) ||
+    initialLecturerSignature;
 
   let evaluatedWeeksCount = 0;
   let totalRawMarks = 0;
@@ -2349,7 +2452,15 @@ export const generateMultiWeekAssessmentPrint = (params: MultiWeekPrintParams) =
       <div class="top-toolbar sig-hide-print">
         <div>
           <div style="font-weight:800;font-size:13px;">Borang Pentaksiran ${totalWeeks} Minggu • ${course.courseCode}</div>
-          <div style="font-size:11px;color:#bfdbfe;">Sign sekali di sini untuk terap tandatangan secara automatik ke semua ${totalWeeks} minggu penilaian.</div>
+          <div style="font-size:11px;color:#bfdbfe;display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:2px;">
+            <span>Sign sekali — kekal disimpan dalam borang untuk cetakan/muat turun Penyelaras.</span>
+            <span id="sig-status-badge-trainer" style="padding:2px 8px;border-radius:999px;font-size:10px;font-weight:700;background:${resolvedTrainerSig ? '#059669' : 'rgba(255,255,255,0.16)'};color:${resolvedTrainerSig ? '#ffffff' : '#e2e8f0'};">
+              ${resolvedTrainerSig ? '✓ Sign JI Kekal Disimpan' : 'Sign JI: Belum'}
+            </span>
+            <span id="sig-status-badge-lecturer" style="padding:2px 8px;border-radius:999px;font-size:10px;font-weight:700;background:${resolvedLecturerSig ? '#059669' : 'rgba(255,255,255,0.16)'};color:${resolvedLecturerSig ? '#ffffff' : '#e2e8f0'};">
+              ${resolvedLecturerSig ? '✓ Sign Pensyarah Kekal Disimpan' : 'Sign Pensyarah: Belum'}
+            </span>
+          </div>
         </div>
         <div class="toolbar-actions">
           <button type="button" class="tb-btn tb-btn-sign-ji" onclick="window.__openSigModal('multi-trainer-summary', 'Jurulatih Industri (Semua ${totalWeeks} Minggu)', 'trainer')">
@@ -2472,7 +2583,14 @@ export const generateMultiWeekAssessmentPrint = (params: MultiWeekPrintParams) =
       <!-- PAGES 2+: BORANG TERPERINCI SETIAP MINGGU -->
       ${weeklyPagesHtml}
 
-      ${getDigitalSignaturePrintScript()}
+      ${getDigitalSignaturePrintScript({
+        studentId: student.studentId,
+        studentMatric: student.studentMatric,
+        courseCode: course.courseCode,
+        scope: 'weekly',
+        trainerName: trainer.trainerName,
+        lecturerName: course.lecturerName
+      })}
     </body>
     </html>
   `;
@@ -2503,6 +2621,15 @@ export const generateSoftSkillsAssessmentPrint = (
   const rubricScores = evaluation.rubricScores || {};
   const maxMarks = evaluation.softSkillsMaxMarks || criteria.reduce((sum, c) => sum + (c.maxScore || 4), 0) || 24;
   const weightPercent = evaluation.softSkillsWeightPercent || part?.weightagePercent || 20;
+
+  const savedSoftSkillsSigs = StorageService.getFormSignatures({
+    studentId: evaluation.studentId,
+    studentMatric: evaluation.studentMatric,
+    courseCode: evaluation.courseCode,
+    scope: 'soft_skills'
+  });
+  const resolvedSoftTrainerSig = evaluation.trainerSignature || savedSoftSkillsSigs?.trainerSignature;
+  const resolvedSoftLecturerSig = evaluation.lecturerSignature || savedSoftSkillsSigs?.lecturerSignature;
 
   const hasAnyScore = Object.keys(rubricScores).length > 0;
   const rawTotal = criteria.reduce((sum, c) => sum + (Number(rubricScores[c.id]) || 0), 0);
@@ -2576,7 +2703,15 @@ export const generateSoftSkillsAssessmentPrint = (
     </head>
     <body>
       <div class="no-print">
-        <span><strong>Borang Penilaian Soft Skills (Kemahiran Insaniah)</strong> • ${evaluation.studentName} (${evaluation.courseCode})</span>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <span><strong>Borang Penilaian Soft Skills (Kemahiran Insaniah)</strong> • ${evaluation.studentName} (${evaluation.courseCode})</span>
+          <span id="sig-status-badge-trainer" style="padding:2px 8px;border-radius:999px;font-size:10px;font-weight:700;background:${resolvedSoftTrainerSig ? '#059669' : 'rgba(255,255,255,0.16)'};color:${resolvedSoftTrainerSig ? '#ffffff' : '#e2e8f0'};">
+            ${resolvedSoftTrainerSig ? '✓ Sign JI Kekal Disimpan' : 'Sign JI: Belum'}
+          </span>
+          <span id="sig-status-badge-lecturer" style="padding:2px 8px;border-radius:999px;font-size:10px;font-weight:700;background:${resolvedSoftLecturerSig ? '#059669' : 'rgba(255,255,255,0.16)'};color:${resolvedSoftLecturerSig ? '#ffffff' : '#e2e8f0'};">
+            ${resolvedSoftLecturerSig ? '✓ Sign Pensyarah Kekal Disimpan' : 'Sign Pensyarah: Belum'}
+          </span>
+        </div>
         <button class="btn-print" onclick="window.print()">Cetak / Simpan PDF</button>
       </div>
 
@@ -2688,7 +2823,7 @@ export const generateSoftSkillsAssessmentPrint = (
           <div style="font-weight: bold; color: #1e3a8a; border-bottom: 1px solid #e2e8f0; padding-bottom: 4px; margin-bottom: 4px;">
             Tandatangan Jurulatih Industri (JI):
           </div>
-          ${renderSignatureSlotHtml('softskills-trainer', 'Jurulatih Industri', evaluation.trainerSignature)}
+          ${renderSignatureSlotHtml('softskills-trainer', 'Jurulatih Industri', resolvedSoftTrainerSig, undefined, 'trainer')}
           <div>Nama: <strong>${evaluation.trainerName}</strong></div>
           <div>Jawatan: ${evaluation.trainerPosition || 'Jurulatih Industri'}</div>
           <div>Tarikh: ${evaluation.submittedAt ? new Date(evaluation.submittedAt).toLocaleDateString('ms-MY') : new Date().toLocaleDateString('ms-MY')}</div>
@@ -2697,7 +2832,7 @@ export const generateSoftSkillsAssessmentPrint = (
           <div style="font-weight: bold; color: #1e3a8a; border-bottom: 1px solid #e2e8f0; padding-bottom: 4px; margin-bottom: 4px;">
             Pengesahan Pensyarah Kursus / Fakulti (TPF):
           </div>
-          ${renderSignatureSlotHtml('softskills-lecturer', 'Pensyarah Kursus', evaluation.lecturerSignature)}
+          ${renderSignatureSlotHtml('softskills-lecturer', 'Pensyarah Kursus', resolvedSoftLecturerSig, undefined, 'lecturer')}
           <div>Nama: <strong>${evaluation.verifiedByLecturerName || evaluation.lecturerName || 'Pensyarah Kursus FPTT'}</strong></div>
           <div>Fakulti: FPTT, Universiti Teknikal Malaysia Melaka</div>
           <div>Status: <span style="color: #065f46; font-weight: bold;">${evaluation.status === 'verified_by_lecturer' ? 'Disahkan' : hasAnyScore ? 'Dalam Tindakan' : 'Belum Dinilai'}</span></div>
@@ -2708,7 +2843,15 @@ export const generateSoftSkillsAssessmentPrint = (
         <div>Borang Rasmi Penilaian Soft Skills (Kemahiran Insaniah) • ${evaluation.courseCode} • FPTT UTeM</div>
         <div>Dicetak melalui Sistem Pengurusan WBL FPTT • ${new Date().toLocaleString('ms-MY')}</div>
       </div>
-      ${getDigitalSignaturePrintScript()}
+      ${getDigitalSignaturePrintScript({
+        evaluationId: evaluation.id && !evaluation.id.startsWith('temp_') ? evaluation.id : undefined,
+        studentId: evaluation.studentId,
+        studentMatric: evaluation.studentMatric,
+        courseCode: evaluation.courseCode,
+        scope: 'soft_skills',
+        trainerName: evaluation.trainerName,
+        lecturerName: evaluation.verifiedByLecturerName || evaluation.lecturerName
+      })}
     </body>
     </html>
   `;

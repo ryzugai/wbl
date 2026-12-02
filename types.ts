@@ -505,6 +505,19 @@ export interface TrainerCV {
   updatedAt: string;
 }
 
+export type EvaluationSignatureScope = 'weekly' | 'soft_skills' | 'comprehensive';
 
-
-
+export interface PersistedFormSignature {
+  id: string;
+  studentId: string;
+  studentMatric: string;
+  courseCode: string;
+  scope: EvaluationSignatureScope;
+  trainerSignature?: string;
+  trainerName?: string;
+  trainerSignedAt?: string;
+  lecturerSignature?: string;
+  lecturerName?: string;
+  lecturerSignedAt?: string;
+  updatedAt: string;
+}
