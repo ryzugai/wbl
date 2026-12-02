@@ -60,8 +60,9 @@ export const StudentEvaluationPage: React.FC<StudentEvaluationPageProps> = ({
   // Roles
   const isStudent = currentUser.role === UserRole.STUDENT;
   const isTrainer = currentUser.role === UserRole.TRAINER;
-  const isLecturer = currentUser.role === UserRole.LECTURER || currentUser.role === UserRole.SUPERVISOR;
   const isCoordinator = currentUser.role === UserRole.COORDINATOR || currentUser.is_jkwbl === true || (currentUser as any).is_admin === true;
+  const isSupervisor = currentUser.role === UserRole.SUPERVISOR && !isCoordinator;
+  const isLecturer = currentUser.role === UserRole.LECTURER || currentUser.role === UserRole.SUPERVISOR;
 
   // Active Tab: 'weeklyAssessment' | 'evaluations' | 'settings' | 'rubrics' | 'courseMonitoring' | 'enrollment' | 'announcements'
   const [activeTab, setActiveTab] = useState<'weeklyAssessment' | 'evaluations' | 'settings' | 'rubrics' | 'courseMonitoring' | 'enrollment' | 'announcements'>(
@@ -156,6 +157,11 @@ export const StudentEvaluationPage: React.FC<StudentEvaluationPageProps> = ({
     if (weeklyStudent) {
       setSelectedWeeklyStudentMatric(weeklyStudent);
       sessionStorage.removeItem('selectedWeeklyStudentMatric');
+    }
+    const evalSearch = sessionStorage.getItem('selectedEvaluationSearch');
+    if (evalSearch) {
+      setSearchQuery(evalSearch);
+      sessionStorage.removeItem('selectedEvaluationSearch');
     }
     const autoWeek = sessionStorage.getItem('autoOpenWeeklyWeek');
     if (autoWeek) {
@@ -256,7 +262,57 @@ export const StudentEvaluationPage: React.FC<StudentEvaluationPageProps> = ({
     );
   }, [users]);
 
-  // Students available for evaluation (for Industry Trainer)
+  // Supervised students list for Faculty Supervisor (Penyelia Fakulti)
+  const mySupervisedStudents = useMemo(() => {
+    if (!isSupervisor) return [] as User[];
+    const supNameNorm = (currentUser.name || '').trim().toLowerCase();
+    return users.filter(u => {
+      if (u.role !== UserRole.STUDENT) return false;
+      const byId = u.faculty_supervisor_id === currentUser.id;
+      const byName = Boolean(supNameNorm) && (u.faculty_supervisor_name || '').trim().toLowerCase() === supNameNorm;
+      const studentApps = applications.filter(a =>
+        (u.matric_no && normalizeMatric(a.student_id) === normalizeMatric(u.matric_no)) ||
+        (u.username && a.created_by === u.username)
+      );
+      const byApps = studentApps.some(a =>
+        a.faculty_supervisor_id === currentUser.id ||
+        (Boolean(supNameNorm) && (a.faculty_supervisor_name || '').trim().toLowerCase() === supNameNorm)
+      );
+      return byId || byName || byApps;
+    });
+  }, [isSupervisor, users, applications, currentUser]);
+
+  const mySupervisedIdSet = useMemo(() => {
+    const set = new Set<string>();
+    mySupervisedStudents.forEach(s => {
+      if (s.id) set.add(s.id);
+      if (s.username) set.add(s.username.trim().toLowerCase());
+    });
+    return set;
+  }, [mySupervisedStudents]);
+
+  const mySupervisedMatricSet = useMemo(() => {
+    const set = new Set<string>();
+    mySupervisedStudents.forEach(s => {
+      const m = normalizeMatric(s.matric_no);
+      if (m) set.add(m);
+    });
+    return set;
+  }, [mySupervisedStudents]);
+
+  const isMySupervisedStudent = (studentId?: string, studentMatric?: string): boolean => {
+    if (!isSupervisor) return true;
+    if (studentId && (mySupervisedIdSet.has(studentId) || mySupervisedIdSet.has(studentId.trim().toLowerCase()))) {
+      return true;
+    }
+    const normMatric = normalizeMatric(studentMatric || studentId);
+    if (normMatric && mySupervisedMatricSet.has(normMatric)) {
+      return true;
+    }
+    return false;
+  };
+
+  // Students available for evaluation (for Industry Trainer / Supervisor / Lecturer)
   const myCompanyStudents = useMemo(() => {
     if (isTrainer) {
       const trainerComp = (currentUser.company_affiliation || '').trim().toLowerCase();
@@ -267,9 +323,16 @@ export const StudentEvaluationPage: React.FC<StudentEvaluationPageProps> = ({
       );
       return matchingApps;
     }
+    if (isSupervisor) {
+      return applications.filter(a =>
+        (a.application_status === 'Diluluskan' || a.student_preferred) &&
+        (isMySupervisedStudent(a.student_id, a.student_id) ||
+          (a.created_by && mySupervisedIdSet.has(a.created_by.trim().toLowerCase())))
+      );
+    }
     // For coordinator/lecturer: show all active placement applications
     return applications.filter(a => a.application_status === 'Diluluskan' || a.student_preferred);
-  }, [applications, currentUser, isTrainer]);
+  }, [applications, currentUser, isTrainer, isSupervisor, mySupervisedIdSet, mySupervisedMatricSet]);
 
   // Filtered evaluations list
   const filteredEvaluations = useMemo(() => {
@@ -284,6 +347,11 @@ export const StudentEvaluationPage: React.FC<StudentEvaluationPageProps> = ({
         const matchesComp = !trainerComp || (e.companyName && e.companyName.toLowerCase().includes(trainerComp));
         const matchesSelf = e.trainerId === currentUser.id;
         if (!matchesComp && !matchesSelf) return false;
+      } else if (isSupervisor) {
+        // Penyelia Fakulti: hanya nampak borang penilaian pelajar seliaan sahaja (semua kursus pelajar seliaan)
+        if (!isMySupervisedStudent(e.studentId, e.studentMatric)) {
+          return false;
+        }
       } else if (isLecturer && !isCoordinator) {
         // Lecturer sees evaluations for courses they teach or assigned to them
         const isMyLec = e.lecturerId === currentUser.id || (e.lecturerName && e.lecturerName.toLowerCase() === currentUser.name.toLowerCase());
@@ -323,7 +391,7 @@ export const StudentEvaluationPage: React.FC<StudentEvaluationPageProps> = ({
       if (b.status === 'submitted_by_trainer' && a.status !== 'submitted_by_trainer') return 1;
       return new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime();
     });
-  }, [evaluations, isStudent, isTrainer, isLecturer, isCoordinator, currentUser, courseAssignments, selectedCourseFilter, statusFilter, searchQuery]);
+  }, [evaluations, isStudent, isTrainer, isSupervisor, isLecturer, isCoordinator, currentUser, courseAssignments, selectedCourseFilter, statusFilter, searchQuery, mySupervisedIdSet, mySupervisedMatricSet]);
 
   // Overall Statistics
   const stats = useMemo(() => {
@@ -347,6 +415,27 @@ export const StudentEvaluationPage: React.FC<StudentEvaluationPageProps> = ({
         companyDistrict: 'Kuala Lumpur',
         companyState: 'W.P. Kuala Lumpur'
       }];
+    }
+    if (isSupervisor) {
+      return mySupervisedStudents.map(u => {
+        const studentApps = applications.filter(a =>
+          (u.matric_no && normalizeMatric(a.student_id) === normalizeMatric(u.matric_no)) ||
+          (u.username && a.created_by === u.username)
+        );
+        const app = studentApps.find(a => a.application_status === 'Diluluskan' && a.student_preferred) ||
+                    studentApps.find(a => a.application_status === 'Diluluskan') ||
+                    studentApps.find(a => a.student_preferred) ||
+                    studentApps[0];
+        return {
+          studentId: u.id,
+          studentName: u.name,
+          studentMatric: u.matric_no || app?.student_id || '',
+          studentProgram: app?.student_program || u.program || u.academic_level || 'Sarjana Muda Teknousahawanan (WBL)',
+          companyName: app?.company_name || u.company_affiliation || 'Syarikat Penempatan Industri',
+          companyDistrict: app?.company_district || '',
+          companyState: app?.company_state || ''
+        };
+      });
     }
     const apps = myCompanyStudents.length > 0 ? myCompanyStudents : applications.filter(a => a.student_name);
     if (apps.length > 0) {
@@ -373,7 +462,7 @@ export const StudentEvaluationPage: React.FC<StudentEvaluationPageProps> = ({
       companyDistrict: 'Melaka',
       companyState: 'Melaka'
     }));
-  }, [isStudent, currentUser, myCompanyStudents, applications, users]);
+  }, [isStudent, isSupervisor, mySupervisedStudents, currentUser, myCompanyStudents, applications, users]);
 
   // Helper to get assigned lecturer for a course
   const getCourseAssignedLecturer = (courseCode: string): CourseLecturerAssignment | undefined => {
@@ -430,7 +519,15 @@ export const StudentEvaluationPage: React.FC<StudentEvaluationPageProps> = ({
   }, [activeWeeklyStudents, selectedWeeklyStudentMatric]);
 
   const currentSelectedStudent = useMemo(() => {
-    return activeWeeklyStudents.find(s => s.studentMatric === selectedWeeklyStudentMatric) || activeWeeklyStudents[0];
+    const targetNorm = normalizeMatric(selectedWeeklyStudentMatric);
+    return (
+      activeWeeklyStudents.find(
+        s =>
+          s.studentMatric === selectedWeeklyStudentMatric ||
+          s.studentId === selectedWeeklyStudentMatric ||
+          (Boolean(targetNorm) && normalizeMatric(s.studentMatric) === targetNorm)
+      ) || activeWeeklyStudents[0]
+    );
   }, [activeWeeklyStudents, selectedWeeklyStudentMatric]);
 
   const studentWeeklyEvalsMap = useMemo(() => {
@@ -1233,10 +1330,11 @@ export const StudentEvaluationPage: React.FC<StudentEvaluationPageProps> = ({
       lecturerSignature: evaluation.lecturerSignature || persisted?.lecturerSignature
     });
     setLecturerCommentsInput(evaluation.lecturerComments || '');
+    const canVerifyThis = canUserVerifyCourse(evaluation.courseCode);
     setLecturerSignatureInput(
       evaluation.lecturerSignature ||
       persisted?.lecturerSignature ||
-      (isLecturer ? (getSavedUserSignature(currentUser.id) || currentUser.digital_signature) : undefined)
+      (canVerifyThis ? (getSavedUserSignature(currentUser.id) || currentUser.digital_signature) : undefined)
     );
     setRevisionNotesInput(evaluation.revisionNotes || '');
     setIsRevisionMode(false);
@@ -1340,8 +1438,13 @@ export const StudentEvaluationPage: React.FC<StudentEvaluationPageProps> = ({
     }
   };
 
-  // Assigned courses for current lecturer
+  // Assigned courses for current lecturer / supervised courses for faculty supervisor
   const myAssignedCourses = useMemo(() => {
+    if (isSupervisor) {
+      // Penyelia Fakulti: papar semua kursus WBL yang mengandungi pelajar seliaan (atau semua kursus WBL jika mempunyai pelajar seliaan)
+      if (mySupervisedStudents.length === 0) return [];
+      return courseAssignments;
+    }
     if (isLecturer && !isCoordinator) {
       const myCourses = courseAssignments.filter(ca => 
         ca.lecturerId === currentUser.id || 
@@ -1354,7 +1457,7 @@ export const StudentEvaluationPage: React.FC<StudentEvaluationPageProps> = ({
       return myCourses;
     }
     return courseAssignments;
-  }, [courseAssignments, currentUser, isLecturer, isCoordinator]);
+  }, [courseAssignments, currentUser, isSupervisor, mySupervisedStudents.length, isLecturer, isCoordinator]);
 
   // All student users
   const studentUsersList = useMemo(() => {
@@ -1365,12 +1468,14 @@ export const StudentEvaluationPage: React.FC<StudentEvaluationPageProps> = ({
   const handlePrintCourseLedger = (course: CourseLecturerAssignment) => {
     const enrolledIds = course.assignedStudentIds || [];
     const evalStudentIds = evaluations.filter(e => e.courseCode === course.courseCode).map(e => e.studentId);
-    const combinedIds = Array.from(new Set([...enrolledIds, ...evalStudentIds]));
+    const supervisorStudentIds = isSupervisor ? mySupervisedStudents.map(s => s.id) : [];
+    const combinedIds = Array.from(new Set([...enrolledIds, ...evalStudentIds, ...supervisorStudentIds]));
 
     const resolvedMap = new Map<string, ResolvedCourseStudent>();
     for (const sId of combinedIds) {
       const resolved = resolveEnrolledStudentIdentity(sId, users, applications);
       if (!resolved) continue;
+      if (isSupervisor && !isMySupervisedStudent(resolved.canonicalId, resolved.studentMatric)) continue;
       if (!resolvedMap.has(resolved.dedupeKey)) {
         resolvedMap.set(resolved.dedupeKey, resolved);
       }
@@ -1554,6 +1659,7 @@ export const StudentEvaluationPage: React.FC<StudentEvaluationPageProps> = ({
             <span>
               {isCoordinator ? (language === 'ms' ? 'Peranan: Penyelaras WBL' : 'Role: Coordinator') :
                isTrainer ? (language === 'ms' ? 'Peranan: Jurulatih Industri (Penilai)' : 'Role: Industry Coach (Evaluator)') :
+               isSupervisor ? (language === 'ms' ? `Peranan: Penyelia Fakulti (${mySupervisedStudents.length} Pelajar Seliaan)` : `Role: Faculty Supervisor (${mySupervisedStudents.length} Supervised)`) :
                isLecturer ? (language === 'ms' ? 'Peranan: Pensyarah Kursus (Pengesah)' : 'Role: Course Lecturer (Verifier)') :
                (language === 'ms' ? 'Peranan: Pelajar' : 'Role: Student')}
             </span>
@@ -1571,6 +1677,30 @@ export const StudentEvaluationPage: React.FC<StudentEvaluationPageProps> = ({
           )}
         </div>
       </div>
+
+      {/* Faculty Supervisor Scope Info Banner */}
+      {isSupervisor && (
+        <div className="bg-indigo-50 border border-indigo-200 rounded-2xl px-5 py-3.5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5 text-xs text-indigo-950">
+            <ShieldCheck size={18} className="text-indigo-600 shrink-0 mt-0.5" />
+            <div>
+              <span className="font-black">Paparan Khas Penyelia Fakulti (Pelajar Seliaan Sahaja): </span>
+              <span>
+                Hanya borang penilaian bagi <strong>{mySupervisedStudents.length} pelajar seliaan</strong> anda dipaparkan. Anda boleh menyemak markah daripada <strong>Jurulatih Industri</strong> serta pengesahan & ulasan <strong>Pensyarah Kursus</strong> bagi semua kursus WBL mereka.
+              </span>
+            </div>
+          </div>
+          {onNavigate && (
+            <button
+              type="button"
+              onClick={() => onNavigate('supervised')}
+              className="px-3 py-1.5 bg-white hover:bg-indigo-100 text-indigo-800 border border-indigo-300 rounded-xl text-xs font-bold shrink-0 transition-all"
+            >
+              Ke Tab Pelajar Seliaan
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Navigation Tabs */}
       <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 pb-2 text-xs font-bold">
@@ -1614,7 +1744,7 @@ export const StudentEvaluationPage: React.FC<StudentEvaluationPageProps> = ({
           )}
         </button>
 
-        {/* Tab 2: Pemantauan Kursus Pensyarah (for Course Lecturer & Coordinator) */}
+        {/* Tab 2: Pemantauan Kursus (for Course Lecturer, Faculty Supervisor & Coordinator) */}
         {(isLecturer || isCoordinator) && (
           <button
             onClick={() => {
@@ -1628,7 +1758,11 @@ export const StudentEvaluationPage: React.FC<StudentEvaluationPageProps> = ({
             }`}
           >
             <GraduationCap size={15} />
-            <span>{language === 'ms' ? 'Pemantauan Kursus Pensyarah' : 'Course Lecturer Monitoring'}</span>
+            <span>
+              {isSupervisor
+                ? (language === 'ms' ? 'Progress Kursus Pelajar Seliaan' : 'Supervised Course Progress')
+                : (language === 'ms' ? 'Pemantauan Kursus Pensyarah' : 'Course Lecturer Monitoring')}
+            </span>
             <span className={`ml-1 text-[10px] px-1.5 py-0.2 rounded-full font-black ${
               activeTab === 'courseMonitoring' ? 'bg-indigo-400 text-white' : 'bg-indigo-100 text-indigo-800'
             }`}>
@@ -1664,7 +1798,7 @@ export const StudentEvaluationPage: React.FC<StudentEvaluationPageProps> = ({
         )}
 
         {/* Tab 4: Coordinator Course Lecturer Settings Tab */}
-        {(isCoordinator || isLecturer) && (
+        {(isCoordinator || (isLecturer && !isSupervisor)) && (
           <button
             onClick={() => {
               setActiveTab('settings');
@@ -2561,9 +2695,9 @@ export const StudentEvaluationPage: React.FC<StudentEvaluationPageProps> = ({
                             </button>
                           )}
 
-                          {/* Verification action for assigned course lecturer */}
-                          {ev && ev.status === 'submitted_by_trainer' && (
-                            canUserVerifyCourse(selectedWeeklyCourseCode) ? (
+                          {/* Verification or View Marks action for assigned course lecturer / supervisor */}
+                          {ev && isEvaluated && (
+                            ev.status === 'submitted_by_trainer' && canUserVerifyCourse(selectedWeeklyCourseCode) ? (
                               <button
                                 onClick={() => handleOpenReviewModal(ev)}
                                 className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-black shadow-sm flex items-center gap-1.5 transition-all"
@@ -2572,12 +2706,15 @@ export const StudentEvaluationPage: React.FC<StudentEvaluationPageProps> = ({
                                 <ShieldCheck size={14} />
                                 <span>Sahkan Markah</span>
                               </button>
-                            ) : (
-                              isLecturer && (
-                                <span className="text-[11px] text-slate-500 font-semibold px-2.5 py-1 bg-slate-100 rounded-lg border border-slate-200" title={`Hanya ${getCourseAssignedLecturer(selectedWeeklyCourseCode)?.lecturerName || 'pensyarah kursus'} boleh mengesahkan`}>
-                                  Pengesah: {getCourseAssignedLecturer(selectedWeeklyCourseCode)?.lecturerName?.split(' ')?.[0] || 'Ditugaskan'}
-                                </span>
-                              )
+                            ) : (isLecturer || isCoordinator) && (
+                              <button
+                                onClick={() => handleOpenReviewModal(ev)}
+                                className="px-3 py-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all"
+                                title="Lihat markah Jurulatih Industri & pengesahan Pensyarah Kursus"
+                              >
+                                <Eye size={13} />
+                                <span>Lihat Markah</span>
+                              </button>
                             )
                           )}
 
@@ -3357,22 +3494,35 @@ export const StudentEvaluationPage: React.FC<StudentEvaluationPageProps> = ({
                             <div className="font-bold text-slate-800">{evalItem.trainerName}</div>
                             <div className="flex items-center gap-1.5 mt-1">
                               <span className="font-black text-sm text-blue-800">
-                                {evalItem.totalScore} / 100
+                                {evalItem.evaluationType === 'weekly' || evalItem.weekNumber
+                                  ? `${evalItem.weeklyScores?.total ?? Math.round((evalItem.totalScore / 100) * 12)} / 12 (${evalItem.totalScore}%)`
+                                  : `${evalItem.totalScore} / 100`}
                               </span>
                               <span className="px-2 py-0.5 rounded-full font-black text-[10px] bg-emerald-100 text-emerald-800">
                                 GRED {evalItem.grade}
                               </span>
                             </div>
-                            <div className="text-[10px] text-slate-400 mt-0.5">
-                              Teknikal: {evalItem.technicalSubtotal}/40 • Insaniah: {evalItem.softSkillsSubtotal}/40
+                            <div className="text-[10px] text-slate-500 mt-0.5">
+                              {evalItem.evaluationType === 'soft_skills' ? (
+                                <>Soft Skills: <strong>{evalItem.softSkillsSubtotal}/{evalItem.softSkillsMaxMarks || 24}</strong></>
+                              ) : (evalItem.evaluationType === 'weekly' || evalItem.weekNumber) ? (
+                                <>Minggu {evalItem.weekNumber} • A1:{evalItem.weeklyScores?.area1 ?? '-'} | A2:{evalItem.weeklyScores?.area2 ?? '-'} | A3:{evalItem.weeklyScores?.area3 ?? '-'}</>
+                              ) : (
+                                <>Teknikal: {evalItem.technicalSubtotal}/40 • Insaniah: {evalItem.softSkillsSubtotal}/40</>
+                              )}
                             </div>
                           </td>
 
                           {/* Lecturer & Status */}
                           <td className="py-3.5 px-4">
                             <div className="text-xs font-semibold text-slate-700">
-                              {evalItem.lecturerName || 'Pensyarah Kursus FPTT'}
+                              {evalItem.verifiedByLecturerName || getCourseAssignedLecturer(evalItem.courseCode)?.lecturerName || evalItem.lecturerName || 'Pensyarah Kursus FPTT'}
                             </div>
+                            {evalItem.lecturerComments && (
+                              <div className="text-[10px] text-slate-500 italic line-clamp-1 mt-0.5 max-w-[220px]" title={evalItem.lecturerComments}>
+                                "{evalItem.lecturerComments}"
+                              </div>
+                            )}
 
                             <div className="mt-1 flex flex-wrap items-center gap-1">
                               {isVerified ? (
@@ -3449,8 +3599,8 @@ export const StudentEvaluationPage: React.FC<StudentEvaluationPageProps> = ({
                                 </button>
                               )}
 
-                              {/* Lecturer Verification Action */}
-                              {(isLecturer || isCoordinator) && isSubmitted && (
+                              {/* Lecturer Verification Action (only if authorized to verify) */}
+                              {(isLecturer || isCoordinator) && isSubmitted && canUserVerifyCourse(evalItem.courseCode) && (
                                 <button
                                   onClick={() => handleOpenReviewModal(evalItem)}
                                   className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-black text-xs transition-all flex items-center gap-1 shadow-sm"
@@ -3472,13 +3622,14 @@ export const StudentEvaluationPage: React.FC<StudentEvaluationPageProps> = ({
                                 </button>
                               )}
 
-                              {/* View Details */}
+                              {/* View Details (shows full JI + Course Lecturer marks & comments) */}
                               <button
                                 onClick={() => handleOpenReviewModal(evalItem)}
-                                className="p-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl"
-                                title="Lihat Terperinci"
+                                className="px-2.5 py-1.5 bg-slate-100 hover:bg-indigo-100 text-slate-700 hover:text-indigo-800 rounded-xl text-xs font-bold flex items-center gap-1 transition-all"
+                                title="Lihat Markah Jurulatih & Pensyarah Kursus"
                               >
-                                <FileText size={15} />
+                                <Eye size={14} />
+                                <span className="hidden xl:inline">{language === 'ms' ? 'Lihat' : 'View'}</span>
                               </button>
 
                               {/* PDF Print */}
@@ -3527,12 +3678,18 @@ export const StudentEvaluationPage: React.FC<StudentEvaluationPageProps> = ({
                   </span>
                   <div>
                     <h3 className="text-lg font-black text-slate-800">
-                      {language === 'ms' ? 'Pemantauan Kursus Pensyarah & Penilaian Pelajar' : 'Course Lecturer Monitoring & Assessment'}
+                      {isSupervisor
+                        ? (language === 'ms' ? 'Progress Penilaian Kursus Pelajar Seliaan' : 'Supervised Students Course Assessment Progress')
+                        : (language === 'ms' ? 'Pemantauan Kursus Pensyarah & Penilaian Pelajar' : 'Course Lecturer Monitoring & Assessment')}
                     </h3>
                     <p className="text-xs text-slate-500">
-                      {language === 'ms'
-                        ? 'Pantau semua pelajar yang dienrol, semak penilaian prestasi industri yang dihantar oleh jurulatih, dan sahkan gred akademik kursus.'
-                        : 'Monitor enrolled students, review submitted industrial assessments, and verify final course grades.'}
+                      {isSupervisor
+                        ? (language === 'ms'
+                            ? 'Pantau progress dan markah pelajar seliaan anda bagi setiap kursus WBL termasuk markah Jurulatih Industri dan pengesahan Pensyarah Kursus.'
+                            : 'Monitor your supervised students progress and marks across each WBL course.')
+                        : (language === 'ms'
+                            ? 'Pantau semua pelajar yang dienrol, semak penilaian prestasi industri yang dihantar oleh jurulatih, dan sahkan gred akademik kursus.'
+                            : 'Monitor enrolled students, review submitted industrial assessments, and verify final course grades.')}
                     </p>
                   </div>
                 </div>
@@ -3546,7 +3703,11 @@ export const StudentEvaluationPage: React.FC<StudentEvaluationPageProps> = ({
                 <div>
                   <div className="font-bold text-indigo-950">{currentUser.name}</div>
                   <div className="text-[11px] text-indigo-700 font-medium">
-                    {isCoordinator ? 'Penyelaras WBL (Akses Semua Kursus)' : `Pensyarah Kursus FPTT (${myAssignedCourses.length} kursus ditugaskan)`}
+                    {isCoordinator
+                      ? 'Penyelaras WBL (Akses Semua Kursus)'
+                      : isSupervisor
+                      ? `Penyelia Fakulti (${mySupervisedStudents.length} pelajar seliaan)`
+                      : `Pensyarah Kursus FPTT (${myAssignedCourses.length} kursus ditugaskan)`}
                   </div>
                 </div>
               </div>
@@ -3577,8 +3738,12 @@ export const StudentEvaluationPage: React.FC<StudentEvaluationPageProps> = ({
                 </button>
 
                 {myAssignedCourses.map((c) => {
-                  const enrolledCount = (c.assignedStudentIds || []).length;
-                  const pendingCount = evaluations.filter(e => e.courseCode === c.courseCode && e.status === 'submitted_by_trainer').length;
+                  const enrolledCount = isSupervisor ? mySupervisedStudents.length : (c.assignedStudentIds || []).length;
+                  const pendingCount = evaluations.filter(e =>
+                    e.courseCode === c.courseCode &&
+                    e.status === 'submitted_by_trainer' &&
+                    (!isSupervisor || isMySupervisedStudent(e.studentId, e.studentMatric))
+                  ).length;
                   const isSelected = selectedMonitoringCourseCode === c.courseCode;
 
                   return (
@@ -3624,12 +3789,18 @@ export const StudentEvaluationPage: React.FC<StudentEvaluationPageProps> = ({
                     <GraduationCap size={32} />
                   </div>
                   <h4 className="text-base font-bold text-slate-700">
-                    {language === 'ms' ? 'Tiada Kursus Ditugaskan Buat Masa Ini' : 'No Courses Assigned Yet'}
+                    {isSupervisor
+                      ? (language === 'ms' ? 'Tiada Pelajar Seliaan Dikesan' : 'No Supervised Students Found')
+                      : (language === 'ms' ? 'Tiada Kursus Ditugaskan Buat Masa Ini' : 'No Courses Assigned Yet')}
                   </h4>
                   <p className="text-xs text-slate-500 max-w-md mx-auto">
-                    {language === 'ms' 
-                      ? 'Penyelaras WBL belum menetapkan sebarang kursus di bawah akaun anda. Sila hubungi penyelaras untuk tetapan kursus.'
-                      : 'The coordinator has not assigned any courses to your account yet.'}
+                    {isSupervisor
+                      ? (language === 'ms'
+                          ? 'Akaun penyelia anda belum mempunyai pelajar seliaan. Sila pilih pelajar di tab Pelajar Seliaan terlebih dahulu.'
+                          : 'Your supervisor account has no assigned students yet.')
+                      : (language === 'ms' 
+                          ? 'Penyelaras WBL belum menetapkan sebarang kursus di bawah akaun anda. Sila hubungi penyelaras untuk tetapan kursus.'
+                          : 'The coordinator has not assigned any courses to your account yet.')}
                   </p>
                 </div>
               );
@@ -3639,12 +3810,14 @@ export const StudentEvaluationPage: React.FC<StudentEvaluationPageProps> = ({
               // Get enrolled student IDs for this course (resolved & deduplicated; excludes orphaned UUIDs)
               const enrolledIds = currentCourse.assignedStudentIds || [];
               const evalStudentIds = evaluations.filter(e => e.courseCode === currentCourse.courseCode).map(e => e.studentId);
-              const allTargetStudentIds = Array.from(new Set([...enrolledIds, ...evalStudentIds]));
+              const supervisorStudentIds = isSupervisor ? mySupervisedStudents.map(s => s.id) : [];
+              const allTargetStudentIds = Array.from(new Set([...enrolledIds, ...evalStudentIds, ...supervisorStudentIds]));
 
               const resolvedMap = new Map<string, ResolvedCourseStudent>();
               for (const sId of allTargetStudentIds) {
                 const resolved = resolveEnrolledStudentIdentity(sId, users, applications);
                 if (!resolved) continue;
+                if (isSupervisor && !isMySupervisedStudent(resolved.canonicalId, resolved.studentMatric)) continue;
                 if (!resolvedMap.has(resolved.dedupeKey)) {
                   resolvedMap.set(resolved.dedupeKey, resolved);
                 }
@@ -7146,17 +7319,29 @@ export const StudentEvaluationPage: React.FC<StudentEvaluationPageProps> = ({
                 <div>
                   <span className="text-[10px] font-bold uppercase text-slate-400 tracking-wider">
                     {reviewingEvaluation.evaluationType === 'soft_skills'
-                      ? 'Markah Keseluruhan Soft Skills (Kemahiran Insaniah):'
-                      : (language === 'ms' ? 'Markah Keseluruhan Industri:' : 'Overall Industry Score:')}
+                      ? 'Markah Keseluruhan Soft Skills (Jurulatih Industri):'
+                      : (reviewingEvaluation.evaluationType === 'weekly' || reviewingEvaluation.weekNumber)
+                      ? `Markah Pentaksiran Mingguan — Minggu ${reviewingEvaluation.weekNumber || ''} (Jurulatih Industri):`
+                      : (language === 'ms' ? 'Markah Keseluruhan Industri (Jurulatih Industri):' : 'Overall Industry Score:')}
                   </span>
                   <div className="text-3xl font-black text-blue-900 mt-0.5">
-                    {reviewingEvaluation.totalScore} / 100
+                    {(reviewingEvaluation.evaluationType === 'weekly' || reviewingEvaluation.weekNumber) && reviewingEvaluation.weeklyScores
+                      ? `${reviewingEvaluation.weeklyScores.total} / 12 (${reviewingEvaluation.totalScore}%)`
+                      : `${reviewingEvaluation.totalScore} / 100`}
                   </div>
                   {reviewingEvaluation.evaluationType === 'soft_skills' ? (
                     <div className="text-xs text-slate-500 mt-1 flex flex-wrap gap-3">
                       <span>Skor Mentah: <strong>{reviewingEvaluation.softSkillsSubtotal} / {reviewingEvaluation.softSkillsMaxMarks || 24}</strong></span>
                       <span>•</span>
                       <span>Sumbangan Pemberat ({reviewingEvaluation.softSkillsWeightPercent || 20}%): <strong>{reviewingEvaluation.jiWeightedScore ?? 0}%</strong></span>
+                    </div>
+                  ) : (reviewingEvaluation.evaluationType === 'weekly' || reviewingEvaluation.weekNumber) && reviewingEvaluation.weeklyScores ? (
+                    <div className="text-xs text-slate-500 mt-1 flex flex-wrap gap-3">
+                      <span>Kriteria 1: <strong>{reviewingEvaluation.weeklyScores.area1}/4</strong></span>
+                      <span>•</span>
+                      <span>Kriteria 2: <strong>{reviewingEvaluation.weeklyScores.area2}/4</strong></span>
+                      <span>•</span>
+                      <span>Kriteria 3: <strong>{reviewingEvaluation.weeklyScores.area3}/4</strong></span>
                     </div>
                   ) : (
                     <div className="text-xs text-slate-500 mt-1 flex gap-3">
@@ -7183,8 +7368,10 @@ export const StudentEvaluationPage: React.FC<StudentEvaluationPageProps> = ({
               <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm space-y-4">
                 <h4 className="font-bold text-slate-800 text-sm">
                   {reviewingEvaluation.evaluationType === 'soft_skills'
-                    ? 'Pecahan Markah Kriteria Soft Skills (Kemahiran Insaniah)'
-                    : (language === 'ms' ? 'Pecahan Markah Rubrik Penilaian' : 'Rubric Breakdown')}
+                    ? 'Pecahan Markah Kriteria Soft Skills (Diberikan oleh Jurulatih Industri)'
+                    : (reviewingEvaluation.evaluationType === 'weekly' || reviewingEvaluation.weekNumber)
+                    ? `Pecahan Markah Mingguan Minggu ${reviewingEvaluation.weekNumber || ''} (Diberikan oleh Jurulatih Industri)`
+                    : (language === 'ms' ? 'Pecahan Markah Rubrik Penilaian (Diberikan oleh Jurulatih Industri)' : 'Rubric Breakdown')}
                 </h4>
 
                 {reviewingEvaluation.evaluationType === 'soft_skills' ? (() => {
@@ -7209,6 +7396,42 @@ export const StudentEvaluationPage: React.FC<StudentEvaluationPageProps> = ({
                           </div>
                         );
                       })}
+                    </div>
+                  );
+                })() : (reviewingEvaluation.evaluationType === 'weekly' || reviewingEvaluation.weekNumber) && reviewingEvaluation.weeklyScores ? (() => {
+                  const wkList = UTEM_WEEKLY_ASSESSMENTS[reviewingEvaluation.courseCode] || [];
+                  const wkCfg = wkList.find(w => w.week === reviewingEvaluation.weekNumber);
+                  const areas = [
+                    { label: wkCfg?.areas?.[0]?.title || 'Kriteria 1: Pelaksanaan & Pemahaman Tugasan', score: reviewingEvaluation.weeklyScores.area1 },
+                    { label: wkCfg?.areas?.[1]?.title || 'Kriteria 2: Kualiti Hasil Kerja & Penyelesaian Masalah', score: reviewingEvaluation.weeklyScores.area2 },
+                    { label: wkCfg?.areas?.[2]?.title || 'Kriteria 3: Sikap Profesional, Komunikasi & Disiplin', score: reviewingEvaluation.weeklyScores.area3 },
+                  ];
+                  return (
+                    <div className="space-y-3">
+                      {wkCfg?.taskTitle && (
+                        <div className="p-3 bg-blue-50/60 border border-blue-200 rounded-xl text-xs text-blue-950">
+                          <span className="font-bold">Tugasan Minggu {wkCfg.week}: </span>{wkCfg.taskTitle}
+                        </div>
+                      )}
+                      <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+                        {areas.map((a, idx) => (
+                          <div key={idx} className="p-3.5 bg-blue-50/40 rounded-xl border border-blue-200 flex flex-col justify-between gap-2">
+                            <div className="font-bold text-blue-950">{a.label}</div>
+                            <div className="flex items-center justify-between pt-1 border-t border-blue-100">
+                              <span className="text-[11px] text-slate-500">Skor Jurulatih:</span>
+                              <span className="px-2.5 py-0.5 rounded-lg bg-white border border-blue-300 font-black text-blue-800">
+                                {a.score} / 4
+                              </span>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                      {reviewingEvaluation.weeklyDeliverableNotes && (
+                        <div className="p-3 bg-slate-50 rounded-xl border border-slate-200 text-xs text-slate-700">
+                          <strong className="text-slate-800">Catatan Bukti / Deliverable: </strong>
+                          {reviewingEvaluation.weeklyDeliverableNotes}
+                        </div>
+                      )}
                     </div>
                   );
                 })() : (
@@ -7258,9 +7481,14 @@ export const StudentEvaluationPage: React.FC<StudentEvaluationPageProps> = ({
 
               {/* Industry Trainer Feedback Display */}
               <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm space-y-2">
-                <h4 className="font-bold text-slate-800 text-sm">
-                  {language === 'ms' ? 'Ulasan Jurulatih Industri:' : 'Industry Coach Comments:'}
-                </h4>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h4 className="font-bold text-slate-800 text-sm">
+                    {language === 'ms' ? 'Ulasan & Pengesahan Jurulatih Industri:' : 'Industry Coach Comments:'}
+                  </h4>
+                  <span className="text-xs font-bold text-blue-800 bg-blue-50 px-2.5 py-0.5 rounded-lg border border-blue-200">
+                    {reviewingEvaluation.trainerName} • {reviewingEvaluation.companyName}
+                  </span>
+                </div>
                 <div className="p-3 bg-slate-50 rounded-xl text-xs text-slate-700 italic">
                   "{reviewingEvaluation.trainerComments || 'Tiada ulasan tambahan.'}"
                 </div>
@@ -7289,22 +7517,49 @@ export const StudentEvaluationPage: React.FC<StudentEvaluationPageProps> = ({
               {(() => {
                 const assignedLec = getCourseAssignedLecturer(reviewingEvaluation.courseCode);
                 const canVerify = canUserVerifyCourse(reviewingEvaluation.courseCode);
+                const isVerifiedEval = reviewingEvaluation.status === 'verified_by_lecturer';
 
                 return (
                   <div className="bg-white p-5 rounded-2xl border border-emerald-200 shadow-sm space-y-4">
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-emerald-100 pb-3">
                       <h4 className="font-bold text-emerald-900 text-sm flex items-center gap-2">
                         <ShieldCheck size={18} className="text-emerald-600" />
-                        <span>{language === 'ms' ? 'Pengesahan Rasmi Pensyarah Kursus' : 'Course Lecturer Verification'}</span>
+                        <span>{language === 'ms' ? 'Pengesahan, Markah & Ulasan Pensyarah Kursus' : 'Course Lecturer Verification'}</span>
                       </h4>
 
-                      <div className="flex items-center gap-2">
-                        <span className="text-[11px] font-semibold text-slate-500">Pensyarah Ditugaskan:</span>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-[11px] font-semibold text-slate-500">Pensyarah Kursus:</span>
                         <span className="bg-indigo-50 text-indigo-950 font-bold px-2 py-0.5 rounded-lg border border-indigo-200 text-xs">
-                          {assignedLec?.lecturerName || reviewingEvaluation.lecturerName || 'Pensyarah Kursus FPTT'} {assignedLec?.lecturerStaffId ? `(${assignedLec.lecturerStaffId})` : ''}
+                          {reviewingEvaluation.verifiedByLecturerName || assignedLec?.lecturerName || reviewingEvaluation.lecturerName || 'Pensyarah Kursus FPTT'} {assignedLec?.lecturerStaffId ? `(${assignedLec.lecturerStaffId})` : ''}
+                        </span>
+                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
+                          isVerifiedEval
+                            ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
+                            : reviewingEvaluation.status === 'revision_requested'
+                            ? 'bg-rose-100 text-rose-800 border border-rose-300'
+                            : 'bg-amber-100 text-amber-800 border border-amber-300'
+                        }`}>
+                          {isVerifiedEval
+                            ? 'Telah Disahkan'
+                            : reviewingEvaluation.status === 'revision_requested'
+                            ? 'Perlu Semakan Semula'
+                            : 'Menunggu Pengesahan'}
                         </span>
                       </div>
                     </div>
+
+                    {/* Verified Grade & Date Summary (Always visible to Penyelia Fakulti & all roles) */}
+                    {isVerifiedEval && (
+                      <div className="bg-emerald-50/70 border border-emerald-200 p-3.5 rounded-xl flex flex-wrap items-center justify-between gap-3 text-xs">
+                        <div className="flex items-center gap-2 text-emerald-950">
+                          <CheckCircle2 size={16} className="text-emerald-600 shrink-0" />
+                          <span>
+                            Markah rasmi <strong>{reviewingEvaluation.totalScore}% (Gred {reviewingEvaluation.grade})</strong> telah disahkan oleh <strong>{reviewingEvaluation.verifiedByLecturerName || assignedLec?.lecturerName || reviewingEvaluation.lecturerName || 'Pensyarah Kursus'}</strong>
+                            {reviewingEvaluation.verifiedAt ? ` pada ${new Date(reviewingEvaluation.verifiedAt).toLocaleDateString('ms-MY', { day: 'numeric', month: 'short', year: 'numeric' })}` : ''}.
+                          </span>
+                        </div>
+                      </div>
+                    )}
 
                     {/* Authorization Status Notice */}
                     {canVerify ? (
@@ -7316,6 +7571,14 @@ export const StudentEvaluationPage: React.FC<StudentEvaluationPageProps> = ({
                             : `Anda adalah pensyarah yang ditugaskan (${currentUser.name}) untuk mengesahkan markah kursus ini.`}
                         </span>
                       </div>
+                    ) : isSupervisor ? (
+                      <div className="bg-indigo-50 border border-indigo-200 p-3.5 rounded-xl text-xs text-indigo-950 flex items-start gap-2.5">
+                        <Info size={17} className="text-indigo-600 shrink-0 mt-0.5" />
+                        <div>
+                          <strong className="block mb-0.5">Paparan Semakan Penyelia Fakulti (Bacaan Sahaja):</strong>
+                          Anda sedang menyemak markah pelajar seliaan yang dinilai oleh Jurulatih Industri dan disahkan oleh Pensyarah Kursus <strong>{assignedLec?.lecturerName || reviewingEvaluation.lecturerName || 'Ditugaskan'}</strong> bagi kursus <strong>{reviewingEvaluation.courseCode}</strong>.
+                        </div>
+                      </div>
                     ) : (
                       <div className="bg-amber-50 border border-amber-300 p-3.5 rounded-xl text-xs text-amber-950 flex items-start gap-2.5">
                         <AlertCircle size={17} className="text-amber-600 shrink-0 mt-0.5" />
@@ -7326,7 +7589,37 @@ export const StudentEvaluationPage: React.FC<StudentEvaluationPageProps> = ({
                       </div>
                     )}
 
-                    {!isRevisionMode ? (
+                    {!canVerify ? (
+                      <div className="space-y-3">
+                        <div>
+                          <span className="block text-xs font-bold text-slate-700 mb-1">
+                            {language === 'ms' ? 'Ulasan & Catatan Pensyarah Kursus:' : 'Course Lecturer Comments:'}
+                          </span>
+                          <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-700 italic">
+                            "{reviewingEvaluation.lecturerComments || 'Belum ada ulasan daripada Pensyarah Kursus.'}"
+                          </div>
+                        </div>
+                        {reviewingEvaluation.revisionNotes && (
+                          <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-800">
+                            <strong>Catatan Semakan Semula: </strong>{reviewingEvaluation.revisionNotes}
+                          </div>
+                        )}
+                        {reviewingEvaluation.lecturerSignature && (
+                          <div className="pt-2 border-t border-slate-100">
+                            <span className="text-[11px] font-bold text-slate-500 block mb-1">
+                              Tandatangan Digital Pensyarah Kursus:
+                            </span>
+                            <div className="inline-flex items-center justify-center bg-slate-50 border border-slate-200 rounded-xl px-4 py-2">
+                              <img
+                                src={reviewingEvaluation.lecturerSignature}
+                                alt="Tandatangan Pensyarah Kursus"
+                                className="max-h-14 max-w-[220px] object-contain"
+                              />
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    ) : !isRevisionMode ? (
                       <div className="space-y-3">
                         <div>
                           <label className="block text-xs font-bold text-slate-700 mb-1">
@@ -7383,20 +7676,18 @@ export const StudentEvaluationPage: React.FC<StudentEvaluationPageProps> = ({
                 onClick={() => setReviewingEvaluation(null)}
                 className="px-4 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold"
               >
-                {t(language, 'cancel')}
+                {canUserVerifyCourse(reviewingEvaluation.courseCode) ? t(language, 'cancel') : (language === 'ms' ? 'Tutup' : 'Close')}
               </button>
 
               <div className="flex items-center gap-2">
-                {/* Actions for Lecturer */}
-                {(isLecturer || isCoordinator) && (
+                {/* Actions for Authorized Verifier (Course Lecturer / Coordinator) */}
+                {(isLecturer || isCoordinator) && canUserVerifyCourse(reviewingEvaluation.courseCode) && (
                   !isRevisionMode ? (
                     <>
                       <button
                         type="button"
                         onClick={() => setIsRevisionMode(true)}
-                        disabled={!canUserVerifyCourse(reviewingEvaluation.courseCode)}
-                        className="px-4 py-2.5 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-xl text-xs font-bold flex items-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed"
-                        title={!canUserVerifyCourse(reviewingEvaluation.courseCode) ? 'Hanya pensyarah kursus yang ditugaskan boleh meminta semakan' : undefined}
+                        className="px-4 py-2.5 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-xl text-xs font-bold flex items-center gap-1.5"
                       >
                         <AlertCircle size={14} />
                         <span>{language === 'ms' ? 'Minta Semakan Semula' : 'Request Revision'}</span>
@@ -7405,8 +7696,7 @@ export const StudentEvaluationPage: React.FC<StudentEvaluationPageProps> = ({
                       <button
                         type="button"
                         onClick={handleConfirmLecturerVerification}
-                        disabled={isSaving || !canUserVerifyCourse(reviewingEvaluation.courseCode)}
-                        title={!canUserVerifyCourse(reviewingEvaluation.courseCode) ? `Hanya ${getCourseAssignedLecturer(reviewingEvaluation.courseCode)?.lecturerName || 'pensyarah kursus yang ditugaskan'} atau Penyelaras WBL boleh mengesahkan markah` : undefined}
+                        disabled={isSaving}
                         className="px-6 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-black shadow-md flex items-center gap-2 disabled:opacity-40 disabled:cursor-not-allowed"
                       >
                         <CheckCircle2 size={16} />
