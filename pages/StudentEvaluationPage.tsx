@@ -27,6 +27,7 @@ import {
   Megaphone, MessageSquare, CalendarCheck, Sparkles
 } from 'lucide-react';
 import { CourseAnnouncementsSection } from '../components/CourseAnnouncementsSection';
+import { DigitalSignaturePad, getSavedUserSignature, saveUserSignature } from '../components/DigitalSignaturePad';
 import { Language, t } from '../translations';
 import { toast } from 'react-hot-toast';
 import {
@@ -87,6 +88,7 @@ export const StudentEvaluationPage: React.FC<StudentEvaluationPageProps> = ({
   const [weeklyTrainerComments, setWeeklyTrainerComments] = useState<string>('');
   const [weeklyTrainerRecommendation, setWeeklyTrainerRecommendation] = useState<string>('');
   const [weeklyDeliverableNotes, setWeeklyDeliverableNotes] = useState<string>('');
+  const [weeklyTrainerSignature, setWeeklyTrainerSignature] = useState<string | undefined>(undefined);
   const [studentWeeklyLogbook, setStudentWeeklyLogbook] = useState<WeeklyLogbook | null>(null);
   const [isViewingLogbookModalOpen, setIsViewingLogbookModalOpen] = useState(false);
   const [selectedIndustrySector, setSelectedIndustrySector] = useState<'all' | 'universal' | 'perkhidmatan' | 'pembarangan' | 'perdagangan' | 'pembuatan'>('all');
@@ -196,6 +198,7 @@ export const StudentEvaluationPage: React.FC<StudentEvaluationPageProps> = ({
   // 2. Review & Verification Modal (for Course Lecturer to review & verify)
   const [reviewingEvaluation, setReviewingEvaluation] = useState<StudentEvaluation | null>(null);
   const [lecturerCommentsInput, setLecturerCommentsInput] = useState('');
+  const [lecturerSignatureInput, setLecturerSignatureInput] = useState<string | undefined>(undefined);
   const [revisionNotesInput, setRevisionNotesInput] = useState('');
   const [isRevisionMode, setIsRevisionMode] = useState(false);
 
@@ -453,6 +456,7 @@ export const StudentEvaluationPage: React.FC<StudentEvaluationPageProps> = ({
       setWeeklyTrainerComments(existing.trainerComments || '');
       setWeeklyTrainerRecommendation(existing.trainerRecommendation || '');
       setWeeklyDeliverableNotes(existing.weeklyDeliverableNotes || '');
+      setWeeklyTrainerSignature(existing.trainerSignature || getSavedUserSignature(currentUser.id) || currentUser.digital_signature);
       if (existing.industrySector) {
         setSelectedIndustrySector(existing.industrySector);
       }
@@ -463,6 +467,7 @@ export const StudentEvaluationPage: React.FC<StudentEvaluationPageProps> = ({
       );
       setWeeklyTrainerRecommendation('Meneruskan ketekalan kerja industri dan melengkapkan catatan refleksi.');
       setWeeklyDeliverableNotes('');
+      setWeeklyTrainerSignature(getSavedUserSignature(currentUser.id) || currentUser.digital_signature);
     }
 
     if (currentSelectedStudent) {
@@ -548,10 +553,14 @@ export const StudentEvaluationPage: React.FC<StudentEvaluationPageProps> = ({
         grade: gradeObj.grade,
         trainerComments: weeklyTrainerComments,
         trainerRecommendation: weeklyTrainerRecommendation,
+        trainerSignature: weeklyTrainerSignature,
         status: submitNow ? 'submitted_by_trainer' : 'draft',
         submittedAt: submitNow ? new Date().toISOString() : evaluatingExistingEval?.submittedAt
       };
 
+      if (weeklyTrainerSignature) {
+        saveUserSignature(currentUser.id, weeklyTrainerSignature);
+      }
       await StorageService.saveEvaluation(evalData);
       toast.success(
         submitNow 
@@ -629,7 +638,10 @@ export const StudentEvaluationPage: React.FC<StudentEvaluationPageProps> = ({
   // Handle open Evaluation Form (new or edit)
   const handleOpenForm = (existing?: StudentEvaluation, presetStudent?: any, presetCourseCode?: string) => {
     if (existing) {
-      setEditingEvaluation(existing);
+      setEditingEvaluation({
+        ...existing,
+        trainerSignature: existing.trainerSignature || getSavedUserSignature(currentUser.id) || currentUser.digital_signature
+      });
     } else {
       // Determine default course
       const targetCourseCode = presetCourseCode || (selectedCourseFilter !== 'all' ? selectedCourseFilter : 'BTMT 3273(i)');
@@ -686,6 +698,7 @@ export const StudentEvaluationPage: React.FC<StudentEvaluationPageProps> = ({
         },
         trainerComments: '',
         trainerRecommendation: 'Memenuhi keperluan kompetensi industri WBL.',
+        trainerSignature: getSavedUserSignature(currentUser.id) || currentUser.digital_signature,
         status: 'draft'
       };
       setEditingEvaluation(template);
@@ -765,6 +778,9 @@ export const StudentEvaluationPage: React.FC<StudentEvaluationPageProps> = ({
 
     setIsSaving(true);
     try {
+      if (editingEvaluation.trainerSignature) {
+        saveUserSignature(currentUser.id, editingEvaluation.trainerSignature);
+      }
       const saved = await StorageService.saveEvaluation({
         ...editingEvaluation,
         studentId: editingEvaluation.studentId || editingEvaluation.studentMatric || 'student',
@@ -796,6 +812,7 @@ export const StudentEvaluationPage: React.FC<StudentEvaluationPageProps> = ({
   const handleOpenReviewModal = (evaluation: StudentEvaluation) => {
     setReviewingEvaluation(evaluation);
     setLecturerCommentsInput(evaluation.lecturerComments || '');
+    setLecturerSignatureInput(evaluation.lecturerSignature || getSavedUserSignature(currentUser.id) || currentUser.digital_signature);
     setRevisionNotesInput(evaluation.revisionNotes || '');
     setIsRevisionMode(false);
   };
@@ -814,9 +831,13 @@ export const StudentEvaluationPage: React.FC<StudentEvaluationPageProps> = ({
     }
     setIsSaving(true);
     try {
+      if (lecturerSignatureInput) {
+        saveUserSignature(currentUser.id, lecturerSignatureInput);
+      }
       const verified = await StorageService.verifyEvaluationByLecturer(reviewingEvaluation.id, {
         lecturerComments: lecturerCommentsInput.trim() || 'Markah dan pencapaian industri disahkan memenuhi sukatan kursus WBL.',
-        verifiedByLecturerName: currentUser.name
+        verifiedByLecturerName: currentUser.name,
+        lecturerSignature: lecturerSignatureInput
       });
 
       loadData();
@@ -962,7 +983,9 @@ export const StudentEvaluationPage: React.FC<StudentEvaluationPageProps> = ({
         semester: course.semester,
         creditHours: 3,
         lecturerName: course.lecturerName,
-        lecturerStaffId: course.lecturerStaffId
+        lecturerStaffId: course.lecturerStaffId,
+        lecturerSignature: getSavedUserSignature(course.lecturerId) || (isLecturer ? getSavedUserSignature(currentUser.id) : undefined),
+        coordinatorSignature: isCoordinator ? getSavedUserSignature(currentUser.id) : undefined
       },
       records,
       language
@@ -5046,6 +5069,16 @@ export const StudentEvaluationPage: React.FC<StudentEvaluationPageProps> = ({
                   />
                 </div>
               </div>
+
+              {/* Digital Signature Pad for Industry Trainer */}
+              <DigitalSignaturePad
+                label="Tandatangan Digital Jurulatih Industri (Lukis / Muat Naik)"
+                subtitle="Tandatangan digital ini akan dipaparkan secara rasmi pada cetakan & PDF borang penilaian mingguan UTeM."
+                value={weeklyTrainerSignature}
+                onChange={setWeeklyTrainerSignature}
+                storageKey={currentUser.id}
+                accentColor="blue"
+              />
             </div>
 
             {/* Modal Footer */}
@@ -5680,6 +5713,18 @@ export const StudentEvaluationPage: React.FC<StudentEvaluationPageProps> = ({
                   />
                 </div>
               </div>
+
+              {/* Digital Signature Pad for Industry Trainer */}
+              <DigitalSignaturePad
+                label={language === 'ms' ? 'Tandatangan Digital Jurulatih Industri (Lukis / Muat Naik)' : 'Industry Coach Digital Signature (Draw / Upload)'}
+                subtitle={language === 'ms'
+                  ? 'Tandatangan digital ini akan dipaparkan secara automatik pada dokumen cetakan & PDF penilaian rasmi UTeM.'
+                  : 'This digital signature will appear on the official UTeM evaluation PDF.'}
+                value={editingEvaluation.trainerSignature}
+                onChange={(sig) => setEditingEvaluation({ ...editingEvaluation, trainerSignature: sig })}
+                storageKey={currentUser.id}
+                accentColor="blue"
+              />
             </div>
 
             {/* Modal Footer Actions */}
@@ -5740,7 +5785,19 @@ export const StudentEvaluationPage: React.FC<StudentEvaluationPageProps> = ({
 
               <div className="flex items-center gap-2">
                 <button
-                  onClick={() => generateEvaluationPrint(reviewingEvaluation, language)}
+                  onClick={() => {
+                    const evalForPrint: StudentEvaluation = {
+                      ...reviewingEvaluation,
+                      lecturerSignature: lecturerSignatureInput || reviewingEvaluation.lecturerSignature
+                    };
+                    if (evalForPrint.evaluationType === 'weekly' || evalForPrint.weekNumber) {
+                      const wkList = UTEM_WEEKLY_ASSESSMENTS[evalForPrint.courseCode] || [];
+                      const wkCfg = wkList.find(w => w.week === evalForPrint.weekNumber);
+                      generateWeeklyStudentAssessmentPrint(evalForPrint, wkCfg, language);
+                    } else {
+                      generateEvaluationPrint(evalForPrint, language);
+                    }
+                  }}
                   className="px-3 py-1.5 bg-white/10 hover:bg-white/20 border border-white/20 rounded-xl text-xs font-bold text-white flex items-center gap-1.5"
                 >
                   <Printer size={14} />
@@ -5847,6 +5904,20 @@ export const StudentEvaluationPage: React.FC<StudentEvaluationPageProps> = ({
                     <strong>Cadangan Kerjaya:</strong> {reviewingEvaluation.trainerRecommendation}
                   </div>
                 )}
+                {reviewingEvaluation.trainerSignature && (
+                  <div className="pt-2 mt-2 border-t border-slate-100">
+                    <span className="text-[11px] font-bold text-slate-500 block mb-1">
+                      Tandatangan Digital Jurulatih Industri:
+                    </span>
+                    <div className="inline-flex items-center justify-center bg-slate-50 border border-slate-200 rounded-xl px-4 py-2">
+                      <img
+                        src={reviewingEvaluation.trainerSignature}
+                        alt="Tandatangan Jurulatih Industri"
+                        className="max-h-14 max-w-[220px] object-contain"
+                      />
+                    </div>
+                  </div>
+                )}
               </div>
 
               {/* LECTURER VERIFICATION SECTION */}
@@ -5907,6 +5978,18 @@ export const StudentEvaluationPage: React.FC<StudentEvaluationPageProps> = ({
                             className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs outline-none focus:ring-2 focus:ring-emerald-500 bg-white disabled:bg-slate-100 disabled:text-slate-500"
                           />
                         </div>
+
+                        <DigitalSignaturePad
+                          label={language === 'ms' ? 'Tandatangan Digital Pensyarah Kursus (Lukis / Muat Naik)' : 'Course Lecturer Digital Signature (Draw / Upload)'}
+                          subtitle={language === 'ms'
+                            ? 'Tandatangan digital ini akan tertera pada ruangan pengesahan Pensyarah Kursus dalam cetakan & PDF rasmi UTeM.'
+                            : 'This digital signature will appear in the Lecturer verification box on the official UTeM PDF.'}
+                          value={lecturerSignatureInput}
+                          onChange={setLecturerSignatureInput}
+                          disabled={!canVerify}
+                          storageKey={canVerify ? currentUser.id : undefined}
+                          accentColor="emerald"
+                        />
                       </div>
                     ) : (
                       <div className="space-y-3 bg-rose-50 p-4 rounded-xl border border-rose-200">

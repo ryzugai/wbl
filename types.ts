@@ -60,6 +60,7 @@ export interface User {
   resume_cgpa?: string;
   resume_courses?: string;
   enrolled_courses?: string[];
+  digital_signature?: string;
   last_login_at?: string;
   last_activity_at?: string;
 }
@@ -350,6 +351,8 @@ export interface StudentEvaluation {
   lecturerComments?: string;
   verifiedAt?: string;
   verifiedByLecturerName?: string;
+  trainerSignature?: string;
+  lecturerSignature?: string;
   revisionNotes?: string;
   createdAt: string;
   updatedAt: string;

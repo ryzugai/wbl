@@ -3894,6 +3894,8 @@ export const StorageService = {
         grade,
         trainerComments: evalData.trainerComments || '',
         trainerRecommendation: evalData.trainerRecommendation || '',
+        trainerSignature: evalData.trainerSignature,
+        lecturerSignature: evalData.lecturerSignature,
         status: evalData.status || 'draft',
         createdAt: now,
         updatedAt: now
@@ -3973,7 +3975,7 @@ export const StorageService = {
     return updated;
   },
 
-  verifyEvaluationByLecturer: async (id: string, verification: { lecturerComments?: string; verifiedByLecturerName: string }): Promise<StudentEvaluation> => {
+  verifyEvaluationByLecturer: async (id: string, verification: { lecturerComments?: string; verifiedByLecturerName: string; lecturerSignature?: string }): Promise<StudentEvaluation> => {
     const all = StorageService.getEvaluations();
     const target = all.find(e => e.id === id);
     if (!target) throw new Error('Borang penilaian tidak ditemui.');
@@ -3984,6 +3986,7 @@ export const StorageService = {
       status: 'verified_by_lecturer',
       lecturerComments: verification.lecturerComments || target.lecturerComments,
       verifiedByLecturerName: verification.verifiedByLecturerName,
+      lecturerSignature: verification.lecturerSignature !== undefined ? verification.lecturerSignature : target.lecturerSignature,
       verifiedAt: now,
       updatedAt: now,
       revisionNotes: undefined

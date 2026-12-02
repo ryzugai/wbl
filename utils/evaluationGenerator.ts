@@ -1,6 +1,342 @@
 import { StudentEvaluation, User } from '../types';
 import { UTEM_PORTFOLIO_SCHEMES, UTEM_WEEKLY_ASSESSMENTS } from '../constants/utemWblRubrics';
 
+const UTEM_LOGO_RELATIVE_PATH = '/assets/aistudio/LogoJawiUTeM_blue-011_dbc33ed6.png';
+
+const getOriginHref = (): string => {
+  try {
+    return `${window.location.origin}/`;
+  } catch {
+    return '/';
+  }
+};
+
+const getUtemLogoUrl = (): string => {
+  try {
+    return `${window.location.origin}${UTEM_LOGO_RELATIVE_PATH}`;
+  } catch {
+    return UTEM_LOGO_RELATIVE_PATH;
+  }
+};
+
+const getDigitalSignaturePrintStyles = (): string => `
+  * {
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+  .sig-digital-wrap {
+    margin: 6px 0 6px 0;
+  }
+  .sig-canvas-display {
+    min-height: 62px;
+    height: 62px;
+    border-bottom: 1px dashed #64748b;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    position: relative;
+    padding: 2px 4px;
+    background: #ffffff;
+  }
+  .sig-canvas-display img.sig-img {
+    max-height: 56px;
+    max-width: 100%;
+    object-fit: contain;
+    display: block;
+  }
+  .sig-empty-hint {
+    font-size: 7.5pt;
+    color: #94a3b8;
+    font-style: italic;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  }
+  .sig-tools {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    margin-top: 5px;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  }
+  .sig-tool-btn {
+    background: #eff6ff;
+    color: #1e3a8a;
+    border: 1px solid #bfdbfe;
+    border-radius: 4px;
+    padding: 3px 8px;
+    font-size: 10px;
+    font-weight: 700;
+    cursor: pointer;
+  }
+  .sig-tool-btn:hover {
+    background: #dbeafe;
+  }
+  .sig-tool-btn.clear-btn {
+    background: #fef2f2;
+    color: #b91c1c;
+    border-color: #fecaca;
+  }
+  .sig-tool-btn.clear-btn:hover {
+    background: #fee2e2;
+  }
+  .sig-modal-backdrop {
+    display: none;
+    position: fixed;
+    inset: 0;
+    background: rgba(15, 23, 42, 0.65);
+    z-index: 9999;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  }
+  .sig-modal-backdrop.open {
+    display: flex;
+  }
+  .sig-modal-card {
+    background: #ffffff;
+    border-radius: 12px;
+    width: 100%;
+    max-width: 480px;
+    padding: 18px;
+    box-shadow: 0 20px 45px rgba(0, 0, 0, 0.28);
+  }
+  .sig-modal-title {
+    font-size: 14px;
+    font-weight: 800;
+    color: #1e3a8a;
+    margin: 0 0 4px 0;
+  }
+  .sig-modal-sub {
+    font-size: 11px;
+    color: #64748b;
+    margin: 0 0 12px 0;
+  }
+  .sig-draw-pad {
+    width: 100%;
+    height: 170px;
+    border: 2px dashed #94a3b8;
+    border-radius: 8px;
+    background: #ffffff;
+    cursor: crosshair;
+    touch-action: none;
+    display: block;
+  }
+  .sig-modal-actions {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-top: 12px;
+    gap: 8px;
+  }
+  .sig-modal-btn {
+    border: none;
+    border-radius: 6px;
+    padding: 7px 14px;
+    font-size: 12px;
+    font-weight: 700;
+    cursor: pointer;
+  }
+  @media print {
+    .no-print,
+    .no-print-bar,
+    .sig-tools,
+    .sig-empty-hint,
+    .sig-modal-backdrop {
+      display: none !important;
+    }
+  }
+`;
+
+const renderSignatureSlotHtml = (
+  slotId: string,
+  roleLabel: string,
+  initialDataUrl?: string
+): string => {
+  const safeSrc = initialDataUrl && initialDataUrl.startsWith('data:image/') ? initialDataUrl : '';
+  return `
+    <div class="sig-digital-wrap">
+      <div class="sig-canvas-display">
+        <img
+          id="sig-img-${slotId}"
+          src="${safeSrc}"
+          alt="Tandatangan Digital ${roleLabel}"
+          class="sig-img"
+          style="display: ${safeSrc ? 'block' : 'none'};"
+        />
+        <span
+          id="sig-empty-${slotId}"
+          class="sig-empty-hint"
+          style="display: ${safeSrc ? 'none' : 'inline'};"
+        >
+          Ruangan Tandatangan Digital (${roleLabel})
+        </span>
+      </div>
+      <div class="sig-tools no-print">
+        <button type="button" class="sig-tool-btn" onclick="window.__openSigModal('${slotId}', '${roleLabel.replace(/'/g, "\\'")}')">
+          ✍️ Lukis Sign Digital
+        </button>
+        <button type="button" class="sig-tool-btn" onclick="document.getElementById('sig-file-${slotId}').click()">
+          📤 Upload Sign
+        </button>
+        <button type="button" class="sig-tool-btn clear-btn" onclick="window.__clearSigSlot('${slotId}')">
+          Padam
+        </button>
+        <input
+          type="file"
+          id="sig-file-${slotId}"
+          accept="image/png,image/jpeg,image/webp"
+          style="display:none"
+          onchange="window.__uploadSigSlot('${slotId}', this)"
+        />
+      </div>
+    </div>
+  `;
+};
+
+const getDigitalSignaturePrintScript = (): string => `
+  <div id="sig-modal-backdrop" class="sig-modal-backdrop no-print">
+    <div class="sig-modal-card">
+      <h4 id="sig-modal-title" class="sig-modal-title">Tandatangan Digital</h4>
+      <p class="sig-modal-sub">Lukis tandatangan anda pada ruangan di bawah menggunakan tetikus, jari atau pen digital.</p>
+      <canvas id="sig-draw-canvas" class="sig-draw-pad" width="460" height="170"></canvas>
+      <div class="sig-modal-actions">
+        <button type="button" class="sig-modal-btn" style="background:#f1f5f9;color:#334155;" onclick="window.__clearSigCanvas()">Padam Kanvas</button>
+        <div style="display:flex;gap:8px;">
+          <button type="button" class="sig-modal-btn" style="background:#e2e8f0;color:#334155;" onclick="window.__closeSigModal()">Batal</button>
+          <button type="button" class="sig-modal-btn" style="background:#1e3a8a;color:#ffffff;" onclick="window.__applySigCanvas()">Simpan Tandatangan</button>
+        </div>
+      </div>
+    </div>
+  </div>
+  <script>
+    (function() {
+      var activeSlotId = null;
+      var drawing = false;
+      var hasDrawn = false;
+      var backdrop = document.getElementById('sig-modal-backdrop');
+      var titleEl = document.getElementById('sig-modal-title');
+      var canvas = document.getElementById('sig-draw-canvas');
+      var ctx = canvas ? canvas.getContext('2d') : null;
+
+      function setupCtx() {
+        if (!ctx) return;
+        ctx.strokeStyle = '#0f2454';
+        ctx.lineWidth = 2.6;
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+      }
+
+      function getCoords(e) {
+        var rect = canvas.getBoundingClientRect();
+        var scaleX = canvas.width / rect.width;
+        var scaleY = canvas.height / rect.height;
+        return {
+          x: (e.clientX - rect.left) * scaleX,
+          y: (e.clientY - rect.top) * scaleY
+        };
+      }
+
+      if (canvas && ctx) {
+        canvas.addEventListener('pointerdown', function(e) {
+          e.preventDefault();
+          setupCtx();
+          try { canvas.setPointerCapture(e.pointerId); } catch (err) {}
+          var pt = getCoords(e);
+          ctx.beginPath();
+          ctx.moveTo(pt.x, pt.y);
+          ctx.lineTo(pt.x + 0.1, pt.y + 0.1);
+          ctx.stroke();
+          drawing = true;
+          hasDrawn = true;
+        });
+
+        canvas.addEventListener('pointermove', function(e) {
+          if (!drawing) return;
+          e.preventDefault();
+          var pt = getCoords(e);
+          ctx.lineTo(pt.x, pt.y);
+          ctx.stroke();
+        });
+
+        var endDraw = function() { drawing = false; };
+        canvas.addEventListener('pointerup', endDraw);
+        canvas.addEventListener('pointercancel', endDraw);
+      }
+
+      function setSlotSignature(slotId, dataUrl) {
+        var img = document.getElementById('sig-img-' + slotId);
+        var empty = document.getElementById('sig-empty-' + slotId);
+        if (!img || !empty) return;
+        if (dataUrl) {
+          img.src = dataUrl;
+          img.style.display = 'block';
+          empty.style.display = 'none';
+        } else {
+          img.removeAttribute('src');
+          img.style.display = 'none';
+          empty.style.display = 'inline';
+        }
+      }
+
+      window.__openSigModal = function(slotId, label) {
+        activeSlotId = slotId;
+        hasDrawn = false;
+        if (titleEl) titleEl.textContent = 'Tandatangan Digital — ' + label;
+        if (ctx && canvas) ctx.clearRect(0, 0, canvas.width, canvas.height);
+        if (backdrop) backdrop.classList.add('open');
+      };
+
+      window.__closeSigModal = function() {
+        if (backdrop) backdrop.classList.remove('open');
+        activeSlotId = null;
+      };
+
+      window.__clearSigCanvas = function() {
+        if (ctx && canvas) ctx.clearRect(0, 0, canvas.width, canvas.height);
+        hasDrawn = false;
+      };
+
+      window.__applySigCanvas = function() {
+        if (activeSlotId && canvas && hasDrawn) {
+          setSlotSignature(activeSlotId, canvas.toDataURL('image/png'));
+        }
+        window.__closeSigModal();
+      };
+
+      window.__clearSigSlot = function(slotId) {
+        setSlotSignature(slotId, '');
+      };
+
+      window.__uploadSigSlot = function(slotId, input) {
+        var file = input && input.files && input.files[0];
+        if (!file) return;
+        var reader = new FileReader();
+        reader.onload = function() {
+          var img = new Image();
+          img.onload = function() {
+            var maxW = 440, maxH = 160;
+            var ratio = Math.min(maxW / img.width, maxH / img.height, 1);
+            var w = Math.max(1, Math.round(img.width * ratio));
+            var h = Math.max(1, Math.round(img.height * ratio));
+            var off = document.createElement('canvas');
+            off.width = w;
+            off.height = h;
+            var octx = off.getContext('2d');
+            if (octx) {
+              octx.clearRect(0, 0, w, h);
+              octx.drawImage(img, 0, 0, w, h);
+              setSlotSignature(slotId, off.toDataURL('image/png'));
+            }
+          };
+          img.src = String(reader.result || '');
+        };
+        reader.readAsDataURL(file);
+        input.value = '';
+      };
+    })();
+  </script>
+`;
+
 export const generateEvaluationPrint = (
   evaluation: StudentEvaluation,
   language: 'ms' | 'en' = 'ms'
@@ -55,13 +391,18 @@ export const generateEvaluationPrint = (
     `;
   };
 
+  const utemLogoUrl = getUtemLogoUrl();
+  const originHref = getOriginHref();
+
   const htmlContent = `
     <!DOCTYPE html>
     <html lang="ms">
     <head>
       <meta charset="UTF-8">
+      <base href="${originHref}">
       <title>Borang Penilaian Prestasi Industri Pelajar - ${evaluation.studentName} (${evaluation.courseCode})</title>
       <style>
+        ${getDigitalSignaturePrintStyles()}
         @page {
           size: A4;
           margin: 12mm 15mm;
@@ -116,8 +457,11 @@ export const generateEvaluationPrint = (
         }
 
         .utem-logo {
-          width: 85px;
+          width: 138px;
+          max-width: 138px;
           height: auto;
+          display: block;
+          object-fit: contain;
         }
 
         .header-title {
@@ -357,14 +701,8 @@ export const generateEvaluationPrint = (
         <!-- Header with Logo -->
         <table class="header-table">
           <tr>
-            <td style="width: 90px; vertical-align: middle;">
-              <svg class="utem-logo" viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
-                <circle cx="50" cy="50" r="46" fill="#1e3a8a" stroke="#d97706" stroke-width="3"/>
-                <circle cx="50" cy="50" r="38" fill="#ffffff"/>
-                <path d="M50 18 L76 34 L76 66 L50 82 L24 66 L24 34 Z" fill="none" stroke="#1e3a8a" stroke-width="2.5"/>
-                <path d="M35 42 L65 42 M50 42 L50 68" stroke="#d97706" stroke-width="4.5" stroke-linecap="round"/>
-                <text x="50" y="78" font-family="Arial, sans-serif" font-size="7" font-weight="bold" fill="#1e3a8a" text-anchor="middle">UTeM</text>
-              </svg>
+            <td style="width: 145px; vertical-align: middle;">
+              <img src="${utemLogoUrl}" alt="Logo Rasmi UTeM" class="utem-logo" />
             </td>
             <td class="header-title">
               <h1 class="univ-name">UNIVERSITI TEKNIKAL MALAYSIA MELAKA</h1>
@@ -607,7 +945,7 @@ export const generateEvaluationPrint = (
             <p style="font-size: 7.5pt; color: #4b5563; margin-top: 0;">
               Saya memperakui bahawa penilaian ini dibuat secara objektif berdasarkan prestasi harian sebenar pelajar di organisasi.
             </p>
-            <div class="sig-line"></div>
+            ${renderSignatureSlotHtml('eval-trainer', 'Jurulatih Industri', evaluation.trainerSignature)}
             <div><strong>Nama:</strong> ${evaluation.trainerName}</div>
             <div><strong>Jawatan:</strong> ${evaluation.trainerPosition || 'Jurulatih Industri'}</div>
             <div><strong>Syarikat:</strong> ${evaluation.companyName}</div>
@@ -623,7 +961,7 @@ export const generateEvaluationPrint = (
             <p style="font-size: 7.5pt; color: #4b5563; margin-top: 0;">
               Saya telah menyemak dan menentusahkan markah penilaian industri ini bagi tujuan penggredan akademik kursus WBL.
             </p>
-            <div class="sig-line"></div>
+            ${renderSignatureSlotHtml('eval-lecturer', 'Pensyarah Kursus', evaluation.lecturerSignature)}
             <div><strong>Nama Pensyarah:</strong> ${evaluation.verifiedByLecturerName || evaluation.lecturerName || 'Pensyarah Kursus FPTT'}</div>
             <div><strong>Jawatan:</strong> Pensyarah Kursus / Penyelaras WBL</div>
             <div><strong>Fakulti:</strong> FPTT, UTeM</div>
@@ -638,6 +976,7 @@ export const generateEvaluationPrint = (
           Dokumen rasmi dijana melalui Sistem Pengurusan Work-Based Learning (WBL) Fakulti Pengurusan Teknologi dan Teknousahawanan, Universiti Teknikal Malaysia Melaka (UTeM).
         </div>
       </div>
+      ${getDigitalSignaturePrintScript()}
     </body>
     </html>
   `;
@@ -670,6 +1009,8 @@ export const generateCourseGradeSummaryPrint = (
     creditHours?: number;
     lecturerName: string;
     lecturerStaffId?: string;
+    lecturerSignature?: string;
+    coordinatorSignature?: string;
   },
   records: CourseStudentGradeRecord[],
   language: 'ms' | 'en' = 'ms'
@@ -721,16 +1062,23 @@ export const generateCourseGradeSummaryPrint = (
     `;
   }).join('');
 
+  const utemLogoUrl = getUtemLogoUrl();
+  const originHref = getOriginHref();
+
   const html = `
     <!DOCTYPE html>
     <html lang="ms">
     <head>
       <meta charset="UTF-8" />
+      <base href="${originHref}" />
       <title>Ringkasan Markah Kursus WBL - ${courseInfo.courseCode}</title>
       <style>
+        ${getDigitalSignaturePrintStyles()}
         @page { size: A4 landscape; margin: 12mm; }
         body { font-family: 'Segoe UI', Arial, sans-serif; font-size: 9pt; color: #1e293b; margin: 0; padding: 10px; }
-        .header { display: flex; align-items: center; justify-content: space-between; border-bottom: 2px solid #1e3a8a; padding-bottom: 10px; margin-bottom: 12px; }
+        .header { display: flex; align-items: center; justify-content: space-between; gap: 16px; border-bottom: 2px solid #1e3a8a; padding-bottom: 10px; margin-bottom: 12px; }
+        .header-brand { display: flex; align-items: center; gap: 14px; }
+        .header-logo { height: 56px; width: auto; object-fit: contain; display: block; }
         .header-title { font-size: 13pt; font-weight: 800; color: #1e3a8a; }
         .meta-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; background: #f8fafc; border: 1px solid #e2e8f0; padding: 10px; border-radius: 6px; margin-bottom: 14px; }
         .meta-item { font-size: 8.5pt; }
@@ -741,25 +1089,29 @@ export const generateCourseGradeSummaryPrint = (
         tr:nth-child(even) { background-color: #f8fafc; }
         .stats-bar { display: flex; gap: 20px; font-size: 8.5pt; background: #eff6ff; padding: 8px 12px; border-radius: 6px; border: 1px solid #bfdbfe; margin-bottom: 15px; }
         .sig-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 40px; margin-top: 25px; page-break-inside: avoid; }
-        .sig-box { border-top: 1px solid #94a3b8; padding-top: 6px; font-size: 8.5pt; }
+        .sig-box { border: 1px solid #cbd5e1; border-radius: 6px; padding: 10px 14px; font-size: 8.5pt; }
         @media print {
-          .no-print { display: none; }
+          .no-print { display: none !important; }
           body { padding: 0; }
         }
       </style>
     </head>
     <body>
-      <div class="no-print" style="margin-bottom: 10px; text-align: right;">
-        <button onclick="window.print()" style="padding: 8px 18px; background: #1e3a8a; color: white; border: none; border-radius: 6px; font-weight: bold; cursor: pointer;">
-          Cetak Dokumen (Print)
+      <div class="no-print" style="margin-bottom: 10px; display: flex; justify-content: space-between; align-items: center; background: #1e3a8a; color: white; padding: 8px 16px; border-radius: 6px;">
+        <span><strong>Ringkasan Markah Kursus WBL</strong> • ${courseInfo.courseCode} - ${courseInfo.courseName}</span>
+        <button onclick="window.print()" style="padding: 6px 16px; background: #ffffff; color: #1e3a8a; border: none; border-radius: 6px; font-weight: bold; cursor: pointer;">
+          CETAK / SIMPAN SEBAGAI PDF
         </button>
       </div>
 
       <div class="header">
-        <div>
-          <div style="font-size: 9pt; font-weight: bold; color: #64748b;">UNIVERSITI TEKNIKAL MALAYSIA MELAKA (UTeM)</div>
-          <div style="font-size: 8.5pt; color: #475569;">Fakulti Pengurusan Teknologi dan Teknousahawanan (FPTT)</div>
-          <div class="header-title">SENARAI MARKAH & PENGGREDAN KURSUS WBL</div>
+        <div class="header-brand">
+          <img src="${utemLogoUrl}" alt="Logo Rasmi UTeM" class="header-logo" />
+          <div>
+            <div style="font-size: 9pt; font-weight: bold; color: #1e3a8a;">UNIVERSITI TEKNIKAL MALAYSIA MELAKA (UTeM)</div>
+            <div style="font-size: 8.5pt; color: #475569;">Fakulti Pengurusan Teknologi dan Teknousahawanan (FPTT)</div>
+            <div class="header-title">SENARAI MARKAH & PENGGREDAN KURSUS WBL</div>
+          </div>
         </div>
         <div style="text-align: right; font-size: 8.5pt; color: #64748b;">
           Tarikh Cetakan: ${new Date().toLocaleDateString('ms-MY', { dateStyle: 'long' })}
@@ -815,20 +1167,21 @@ export const generateCourseGradeSummaryPrint = (
 
       <div class="sig-grid">
         <div class="sig-box">
-          <div><strong>Disediakan & Disahkan oleh:</strong></div>
-          <div style="height: 35px;"></div>
+          <div><strong>Disediakan & Disahkan oleh (Pensyarah Kursus):</strong></div>
+          ${renderSignatureSlotHtml('summary-lecturer', 'Pensyarah Kursus', courseInfo.lecturerSignature)}
           <div><strong>${courseInfo.lecturerName}</strong></div>
           <div>Pensyarah Kursus ${courseInfo.courseCode}</div>
           <div>FPTT, Universiti Teknikal Malaysia Melaka</div>
         </div>
         <div class="sig-box">
-          <div><strong>Disemak oleh:</strong></div>
-          <div style="height: 35px;"></div>
+          <div><strong>Disemak oleh (Penyelaras WBL / Wakil Industri):</strong></div>
+          ${renderSignatureSlotHtml('summary-coordinator', 'Penyelaras WBL / Jurulatih Industri', courseInfo.coordinatorSignature)}
           <div><strong>Dr. Mohd Guzairy bin Abd Ghani</strong></div>
           <div>Penyelaras WBL / Timbalan Dekan Akademik</div>
           <div>FPTT, Universiti Teknikal Malaysia Melaka</div>
         </div>
       </div>
+      ${getDigitalSignaturePrintScript()}
     </body>
     </html>
   `;
@@ -925,18 +1278,24 @@ export const generateCourseRubricPrint = (
     </tr>
   `).join('');
 
+  const utemLogoUrl = getUtemLogoUrl();
+  const originHref = getOriginHref();
+
   const html = `
     <!DOCTYPE html>
     <html lang="ms">
     <head>
       <meta charset="UTF-8">
+      <base href="${originHref}">
       <title>Rubrik & Skema Pemarkahan Rasmi WBL - ${scheme?.courseCode || courseCode}</title>
       <style>
+        ${getDigitalSignaturePrintStyles()}
         @page { size: A4 portrait; margin: 10mm 12mm; }
         body { font-family: 'Times New Roman', Times, serif; font-size: 9pt; color: #0f172a; margin: 0; padding: 12px; }
         .no-print { background: #1e3a8a; color: white; padding: 8px 16px; display: flex; justify-content: space-between; align-items: center; font-family: sans-serif; font-size: 11px; margin-bottom: 15px; border-radius: 6px; }
         .btn-print { background: #f59e0b; color: #111827; border: none; padding: 6px 14px; border-radius: 4px; font-weight: bold; cursor: pointer; }
-        .header { border-bottom: 2px solid #1e3a8a; padding-bottom: 6px; margin-bottom: 10px; display: flex; align-items: center; justify-content: space-between; }
+        .header { border-bottom: 2px solid #1e3a8a; padding-bottom: 8px; margin-bottom: 10px; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+        .header-logo { width: 132px; max-width: 132px; height: auto; object-fit: contain; display: block; }
         .title-box { text-align: center; flex: 1; }
         .univ { font-size: 11pt; font-weight: bold; color: #1e3a8a; margin: 0; text-transform: uppercase; }
         .faculty { font-size: 9.5pt; font-weight: bold; color: #334155; margin: 2px 0 0; }
@@ -945,6 +1304,8 @@ export const generateCourseRubricPrint = (
         table.summary-tbl { width: 100%; border-collapse: collapse; margin-bottom: 12px; font-size: 8pt; }
         table.summary-tbl th, table.summary-tbl td { border: 1px solid #cbd5e1; padding: 4px 6px; }
         table.summary-tbl th { background: #f1f5f9; text-align: left; }
+        .rubric-sig-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; margin-top: 16px; page-break-inside: avoid; }
+        .rubric-sig-box { border: 1px solid #cbd5e1; border-radius: 6px; padding: 8px 12px; font-size: 8pt; }
         @media print { .no-print { display: none !important; } body { padding: 0; } }
       </style>
     </head>
@@ -955,15 +1316,15 @@ export const generateCourseRubricPrint = (
       </div>
 
       <div class="header">
-        <div style="font-weight: bold; font-size: 9pt; color: #1e3a8a; width: 100px;">
-          UTeM / FPTT
+        <div style="width: 136px;">
+          <img src="${utemLogoUrl}" alt="Logo Rasmi UTeM" class="header-logo" />
         </div>
         <div class="title-box">
           <div class="univ">UNIVERSITI TEKNIKAL MALAYSIA MELAKA</div>
           <div class="faculty">FAKULTI PENGURUSAN TEKNOLOGI DAN TEKNOUSAHAWANAN (FPTT)</div>
           <div class="sub">PANDUAN RUBRIK & SKEMA PEMARKAHAN INDUSTRI PROGRAM WORK-BASED LEARNING (2u2i)</div>
         </div>
-        <div style="text-align: right; font-size: 7.5pt; color: #64748b; width: 100px;">
+        <div style="text-align: right; font-size: 7.5pt; color: #64748b; width: 105px;">
           Lampiran Pentaksiran<br>Sesi 2026/2027
         </div>
       </div>
@@ -1040,11 +1401,32 @@ export const generateCourseRubricPrint = (
         </div>
       ` : ''}
 
+      <!-- Digital Signature Verification Block -->
+      <div class="rubric-sig-grid">
+        <div class="rubric-sig-box">
+          <div style="font-weight: bold; color: #1e3a8a; border-bottom: 1px solid #e2e8f0; padding-bottom: 3px; margin-bottom: 4px;">
+            TANDATANGAN JURULATIH INDUSTRI (JI)
+          </div>
+          ${renderSignatureSlotHtml('rubric-trainer', 'Jurulatih Industri')}
+          <div>Nama: __________________________________</div>
+          <div>Tarikh: ________________</div>
+        </div>
+        <div class="rubric-sig-box">
+          <div style="font-weight: bold; color: #1e3a8a; border-bottom: 1px solid #e2e8f0; padding-bottom: 3px; margin-bottom: 4px;">
+            PENGESAHAN PENSYARAH KURSUS (TPF / UTeM)
+          </div>
+          ${renderSignatureSlotHtml('rubric-lecturer', 'Pensyarah Kursus')}
+          <div>Nama: __________________________________</div>
+          <div>Tarikh: ________________</div>
+        </div>
+      </div>
+
       <!-- Grading Scale -->
       <div style="margin-top: 15px; border-top: 1px solid #cbd5e1; padding-top: 8px; font-size: 7.5pt; color: #475569; display: flex; justify-content: space-between;">
         <div><strong>Skala Penggredan Rasmi UTeM:</strong> A+ (90-100) | A (80-89) | A- (75-79) | B+ (70-74) | B (65-69) | B- (60-64) | C+ (55-59) | C (50-54) | D (40-49) | E (0-39)</div>
         <div>Dokumen Rasmi FPTT UTeM • Work-Based Learning (WBL)</div>
       </div>
+      ${getDigitalSignaturePrintScript()}
     </body>
     </html>
   `;
@@ -1089,30 +1471,36 @@ export const generateWeeklyStudentAssessmentPrint = (
   const sectorLabel = sectorLabels[activeSector] || '🌐 Universal (Semua Sektor Industri)';
   const matchedSectorGuide = weekConfig?.sectorGuides?.find((s: any) => s.sector === activeSector) || weekConfig?.sectorGuides?.[0];
 
+  const utemLogoUrl = getUtemLogoUrl();
+  const originHref = getOriginHref();
+
   const html = `
     <!DOCTYPE html>
     <html lang="ms">
     <head>
       <meta charset="UTF-8">
+      <base href="${originHref}">
       <title>Borang Pentaksiran Hasil Kerja Mingguan - Minggu ${weekNum} - ${evaluation.studentName}</title>
       <style>
+        ${getDigitalSignaturePrintStyles()}
         @page { size: A4 portrait; margin: 12mm 15mm; }
         body { font-family: 'Times New Roman', Times, serif; font-size: 9.5pt; color: #0f172a; margin: 0; padding: 15px; }
         .no-print { background: #1e3a8a; color: white; padding: 8px 16px; display: flex; justify-content: space-between; align-items: center; font-family: sans-serif; font-size: 11px; margin-bottom: 15px; border-radius: 6px; }
         .btn-print { background: #f59e0b; color: #111827; border: none; padding: 6px 14px; border-radius: 4px; font-weight: bold; cursor: pointer; }
-        .header { border-bottom: 2px solid #1e3a8a; padding-bottom: 8px; margin-bottom: 12px; display: flex; align-items: center; justify-content: space-between; }
+        .header { border-bottom: 2px solid #1e3a8a; padding-bottom: 8px; margin-bottom: 12px; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+        .header-logo { width: 136px; max-width: 136px; height: auto; object-fit: contain; display: block; }
         .title-box { text-align: center; flex: 1; }
         .univ { font-size: 11pt; font-weight: bold; color: #1e3a8a; margin: 0; text-transform: uppercase; }
         .faculty { font-size: 9pt; font-weight: bold; color: #334155; margin: 2px 0 0; }
-        .doc-title { font-size: 11pt; font-weight: bold; color: #0f172a; margin: 4px 0 0; text-transform: uppercase; }
+        .doc-title { font-size: 10.5pt; font-weight: bold; color: #0f172a; margin: 4px 0 0; text-transform: uppercase; }
         .meta-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 12px; font-size: 8.5pt; }
         .meta-card { border: 1px solid #cbd5e1; border-radius: 4px; padding: 8px; background: #f8fafc; }
         .task-box { background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 6px; padding: 10px; margin-bottom: 14px; }
         table.rubric-table { width: 100%; border-collapse: collapse; margin-bottom: 14px; font-size: 8.5pt; }
         table.rubric-table th, table.rubric-table td { border: 1px solid #cbd5e1; padding: 6px 8px; }
         table.rubric-table th { background: #1e3a8a; color: white; }
-        .sign-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; margin-top: 25px; }
-        .sign-box { border-top: 1px solid #64748b; padding-top: 8px; font-size: 8.5pt; }
+        .sign-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; margin-top: 20px; page-break-inside: avoid; }
+        .sign-box { border: 1px solid #cbd5e1; border-radius: 6px; padding: 10px 12px; font-size: 8.5pt; }
         @media print { .no-print { display: none !important; } body { padding: 0; } }
       </style>
     </head>
@@ -1123,6 +1511,9 @@ export const generateWeeklyStudentAssessmentPrint = (
       </div>
 
       <div class="header">
+        <div style="width: 140px;">
+          <img src="${utemLogoUrl}" alt="Logo Rasmi UTeM" class="header-logo" />
+        </div>
         <div class="title-box">
           <div class="univ">UNIVERSITI TEKNIKAL MALAYSIA MELAKA (UTeM)</div>
           <div class="faculty">FAKULTI PENGURUSAN TEKNOLOGI DAN TEKNOUSAHAWANAN (FPTT)</div>
@@ -1130,6 +1521,10 @@ export const generateWeeklyStudentAssessmentPrint = (
           <div style="font-size: 8.5pt; color: #475569; margin-top: 2px;">
             PROGRAM SARJANA MUDA 2u2i WORK-BASED LEARNING (WBL)
           </div>
+        </div>
+        <div style="width: 82px; text-align: right; font-size: 7.5pt; color: #64748b;">
+          <strong>FPTT-WBL</strong><br/>
+          Minggu ${weekNum}
         </div>
       </div>
 
@@ -1263,16 +1658,20 @@ export const generateWeeklyStudentAssessmentPrint = (
 
       <div class="sign-grid">
         <div class="sign-box">
-          <div><strong>Tandatangan Jurulatih Industri:</strong></div>
-          <div style="height: 35px;"></div>
+          <div style="font-weight: bold; color: #1e3a8a; border-bottom: 1px solid #e2e8f0; padding-bottom: 4px; margin-bottom: 4px;">
+            Tandatangan Jurulatih Industri (JI):
+          </div>
+          ${renderSignatureSlotHtml('weekly-trainer', 'Jurulatih Industri', evaluation.trainerSignature)}
           <div>Nama: <strong>${evaluation.trainerName}</strong></div>
           <div>Jawatan: ${evaluation.trainerPosition || 'Jurulatih Industri'}</div>
           <div>Tarikh: ${evaluation.submittedAt ? new Date(evaluation.submittedAt).toLocaleDateString('ms-MY') : new Date().toLocaleDateString('ms-MY')}</div>
         </div>
         <div class="sign-box">
-          <div><strong>Pengesahan Pensyarah Fakulti (TPF):</strong></div>
-          <div style="height: 35px;"></div>
-          <div>Nama: <strong>${evaluation.lecturerName || 'Pensyarah Kursus FPTT'}</strong></div>
+          <div style="font-weight: bold; color: #1e3a8a; border-bottom: 1px solid #e2e8f0; padding-bottom: 4px; margin-bottom: 4px;">
+            Pengesahan Pensyarah Kursus / Fakulti (TPF):
+          </div>
+          ${renderSignatureSlotHtml('weekly-lecturer', 'Pensyarah Kursus', evaluation.lecturerSignature)}
+          <div>Nama: <strong>${evaluation.verifiedByLecturerName || evaluation.lecturerName || 'Pensyarah Kursus FPTT'}</strong></div>
           <div>Fakulti: FPTT, Universiti Teknikal Malaysia Melaka</div>
           <div>Status: <span style="color: #065f46; font-weight: bold;">${evaluation.status === 'verified_by_lecturer' ? 'Disahkan' : 'Dalam Tindakan'}</span></div>
         </div>
@@ -1282,6 +1681,7 @@ export const generateWeeklyStudentAssessmentPrint = (
         <div>Borang Rasmi Pentaksiran Hasil Kerja Mingguan • FPTT UTeM</div>
         <div>Dicetak melalui Sistem Pengurusan WBL FPTT • ${new Date().toLocaleString('ms-MY')}</div>
       </div>
+      ${getDigitalSignaturePrintScript()}
     </body>
     </html>
   `;
